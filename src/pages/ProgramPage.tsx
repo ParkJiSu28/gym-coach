@@ -1,191 +1,36 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Badge, Button, Card, CitationChip, WhyCard, fmtDuration } from '../components/ui';
 import { db, saveActiveProgram } from '../data/db';
 import { useActiveProgram, useAllSets, useCheckins, useNow, useSessions } from '../data/hooks';
 import { WeekdayPicker } from '../components/WeekdayPicker';
-import { RoutineImport } from '../components/RoutineImport';
-import { ClaudeBridge } from '../components/ClaudeBridge';
+import { RoutineCoach } from '../components/RoutineCoach';
 import { recommendFromRecords } from '../engine/recommend';
 import { scheduleWarnings, sortWeekdays, WEEKDAY_LABEL, weekdayPlan } from '../engine/schedule';
 import { allExercises, getExercise } from '../domain/exercises';
 import { VOLUME_LANDMARKS } from '../domain/research';
-import { MUSCLES, MUSCLE_LABEL, type Muscle, type Program, type SplitId } from '../domain/types';
+import { MUSCLES, MUSCLE_LABEL, type Program } from '../domain/types';
 import { mesoPosition, recommendedRest } from '../engine/progression';
-import { SPLIT_INFO, dayDurationMin, defaultRepRange, generateProgram, programWeeklyVolume, recommendSplit } from '../engine/splits';
+import { dayDurationMin, defaultRepRange, programWeeklyVolume } from '../engine/splits';
 import { volumeStatus } from '../engine/volume';
 import { clampRest, moveIndex } from '../engine/sessionEdit';
 import { DragList } from '../components/DragList';
 
 export function ProgramPage() {
   const program = useActiveProgram();
-  const [creating, setCreating] = useState(false);
-
   if (program === undefined) return null;
 
   return (
     <div className="space-y-4">
-      <header className="flex items-end justify-between">
-        <h1 className="text-2xl font-bold">루틴</h1>
-        {program && !creating && (
-          <Button variant="ghost" onClick={() => setCreating(true)}>
-            새 루틴 만들기
-          </Button>
-        )}
-      </header>
-      <ClaudeBridge onSaved={() => setCreating(false)} />
-      {creating ? (
-        <Generator onDone={() => setCreating(false)} onCancel={() => setCreating(false)} />
+      <h1 className="text-2xl font-bold">루틴</h1>
+      <RoutineCoach />
+      {program ? (
+        <ProgramEditor program={program} />
       ) : (
-        program && <ProgramEditor program={program} />
+        <Card title="루틴이 없습니다">
+          <p className="text-sm text-slate-400">위에서 Claude에게 "내 기록을 보고 루틴을 짜 줘"라고 말하면 대화로 루틴을 만들고 바로 등록할 수 있어요.</p>
+        </Card>
       )}
-      {!creating && (
-        <details className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-          <summary className="cursor-pointer text-sm font-semibold text-slate-300">앱이 자동으로 루틴 만들기</summary>
-          <p className="mt-2 text-sm text-slate-400">주당 일수·시간만으로 앱 규칙에 따라 루틴을 만듭니다. Claude 루틴을 쓴다면 필요 없습니다.</p>
-          <Button variant="ghost" className="mt-2 w-full" onClick={() => setCreating(true)}>
-            자동 루틴 만들기
-          </Button>
-        </details>
-      )}
-      <details className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-        <summary className="cursor-pointer text-sm font-semibold text-slate-300">메모 루틴 점검 (앱 규칙으로 분석)</summary>
-        <div className="mt-3">
-          <RoutineImport onApplied={() => setCreating(false)} />
-        </div>
-      </details>
     </div>
-  );
-}
-
-// ─────────────────────────────── 루틴 생성기
-
-function Generator({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void }) {
-  const [days, setDays] = useState(4);
-  const [minutes, setMinutes] = useState(70);
-  const [split, setSplit] = useState<SplitId | 'auto'>('auto');
-  const [priorities, setPriorities] = useState<Muscle[]>([]);
-  const [mesoWeeks, setMesoWeeks] = useState(4);
-
-  const splitId = split === 'auto' ? recommendSplit(days) : split;
-  const preview = useMemo(
-    () => generateProgram({ daysPerWeek: days, sessionMinutes: minutes, priorities, splitId, mesoWeeks }),
-    [days, minutes, priorities, splitId, mesoWeeks],
-  );
-
-  async function save() {
-    await saveActiveProgram({ ...preview, createdAt: Date.now(), mesoStart: Date.now() });
-    onDone();
-  }
-
-  const toggle = (m: Muscle) => setPriorities((p) => (p.includes(m) ? p.filter((x) => x !== m) : p.length >= 3 ? p : [...p, m]));
-
-  return (
-    <>
-      <Card title="1. 운동 가능 시간">
-        <p className="mb-2 text-sm text-slate-400">주당 운동 일수</p>
-        <div className="grid grid-cols-5 gap-1">
-          {[2, 3, 4, 5, 6].map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setDays(d)}
-              className={`h-11 rounded-xl font-semibold ${days === d ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
-            >
-              {d}일
-            </button>
-          ))}
-        </div>
-        <label className="mt-4 block text-sm text-slate-400">
-          세션당 시간: <b className="text-slate-100">{minutes}분</b>
-          <input type="range" min={30} max={120} step={5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} className="mt-2 w-full accent-emerald-500" />
-        </label>
-        <label className="mt-2 block text-sm text-slate-400">
-          메소사이클 길이: <b className="text-slate-100">{mesoWeeks}주 + 디로딩 1주</b>
-          <input type="range" min={3} max={7} value={mesoWeeks} onChange={(e) => setMesoWeeks(Number(e.target.value))} className="mt-2 w-full accent-emerald-500" />
-        </label>
-        <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-slate-500">
-          4~8주마다 디로딩 권장 <CitationChip id="bell2023" />
-        </p>
-      </Card>
-
-      <Card title="2. 분할법">
-        <div className="space-y-2">
-          <SplitOption id="auto" active={split === 'auto'} onSelect={() => setSplit('auto')} label={`자동 추천: ${SPLIT_INFO[recommendSplit(days)].name}`} />
-          {(Object.keys(SPLIT_INFO) as SplitId[]).map((id) => (
-            <SplitOption key={id} id={id} active={split === id} onSelect={() => setSplit(id)} days={days} />
-          ))}
-        </div>
-      </Card>
-
-      <Card title="3. 우선 부위 (최대 3개)">
-        <p className="mb-2 text-sm text-slate-400">선택한 부위는 주간 볼륨을 최적 범위 하한 +2세트로 더 배정합니다.</p>
-        <div className="flex flex-wrap gap-1.5">
-          {MUSCLES.map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => toggle(m)}
-              className={`rounded-full px-3 py-1.5 text-sm ${priorities.includes(m) ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
-            >
-              {MUSCLE_LABEL[m]}
-            </button>
-          ))}
-        </div>
-      </Card>
-
-      <Card title={`미리보기 · ${preview.name}`}>
-        <DayList program={preview} />
-        <VolumeTable program={preview} daysPerWeek={days} />
-        <div className="mt-4 flex gap-2">
-          {onCancel && (
-            <Button variant="ghost" className="flex-1" onClick={onCancel}>
-              취소
-            </Button>
-          )}
-          <Button className="flex-1 py-3" onClick={save}>
-            이 루틴으로 시작
-          </Button>
-        </div>
-      </Card>
-    </>
-  );
-}
-
-function SplitOption({ id, active, onSelect, label, days }: { id: SplitId | 'auto'; active: boolean; onSelect: () => void; label?: string; days?: number }) {
-  if (id === 'auto') {
-    return (
-      <button type="button" onClick={onSelect} className={`w-full rounded-xl border p-3 text-left ${active ? 'border-emerald-500 bg-emerald-950/40' : 'border-slate-800'}`}>
-        <span className="font-semibold">{label}</span>
-      </button>
-    );
-  }
-  const info = SPLIT_INFO[id];
-  const fits = days !== undefined && info.days.includes(days);
-  return (
-    <details className={`rounded-xl border ${active ? 'border-emerald-500 bg-emerald-950/40' : 'border-slate-800'}`}>
-      <summary className="flex items-center justify-between gap-2 p-3" onClick={onSelect}>
-        <span className="font-semibold">{info.name}</span>
-        <span className="flex gap-1">
-          <Badge tone={info.frequency.includes('1회') ? 'amber' : 'emerald'}>{info.frequency}</Badge>
-          {fits && <Badge tone="sky">주 {days}일 적합</Badge>}
-        </span>
-      </summary>
-      <div className="grid grid-cols-2 gap-3 px-3 pb-3 text-sm">
-        <ul className="space-y-1 text-emerald-300">
-          {info.pros.map((p) => (
-            <li key={p}>+ {p}</li>
-          ))}
-        </ul>
-        <ul className="space-y-1 text-amber-300">
-          {info.cons.map((c) => (
-            <li key={c}>− {c}</li>
-          ))}
-        </ul>
-        <div className="col-span-2">
-          <WhyCard reasons={info.reasons} />
-        </div>
-      </div>
-    </details>
   );
 }
 

@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsNonStreaming } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { SAVE_ROUTINE_TOOL } from './prompts';
 
@@ -30,19 +29,20 @@ export function saveApiKey(key: string | null): void {
   window.dispatchEvent(new Event('claude-key-changed'));
 }
 
-function client(key: string) {
+/** SDK 는 Claude 를 실제로 부를 때만 불러온다 (첫 화면 로딩을 가볍게) */
+async function client(key: string) {
+  const { default: Anthropic } = await import('@anthropic-ai/sdk');
   // 브라우저에서 직접 호출: 키는 사용자 본인 것이고 이 기기에만 있다
   return new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 2 });
 }
 
 export function makeCreate(key: string): CreateFn {
-  const c = client(key);
-  return (params) => c.beta.messages.create(params);
+  return async (params) => (await client(key)).beta.messages.create(params);
 }
 
 /** 키 확인: 모델 정보 조회(과금 없음)로 연결만 확인 */
 export async function checkApiKey(key: string): Promise<void> {
-  await client(key).models.retrieve(COACH_MODEL);
+  await (await client(key)).models.retrieve(COACH_MODEL);
 }
 
 export class CoachError extends Error {}
@@ -50,11 +50,15 @@ export class CoachError extends Error {}
 /** 사용자에게 보여줄 오류 문장 */
 export function coachErrorMessage(e: unknown): string {
   if (e instanceof CoachError) return e.message;
-  if (e instanceof Anthropic.AuthenticationError) return 'API 키가 올바르지 않아요. 키를 다시 확인해 주세요.';
-  if (e instanceof Anthropic.PermissionDeniedError) return '이 키로는 Claude를 쓸 권한이 없어요. 콘솔에서 키 권한·결제를 확인해 주세요.';
-  if (e instanceof Anthropic.RateLimitError) return '요청이 많아 잠시 막혔어요. 1분 뒤 다시 시도해 주세요.';
-  if (e instanceof Anthropic.APIConnectionError) return '인터넷에 연결되지 않았어요. 연결 후 다시 시도해 주세요.';
-  if (e instanceof Anthropic.APIError) return `Claude 오류(${e.status ?? '?'}): 잠시 후 다시 시도해 주세요.`;
+  // SDK 오류 클래스는 지연 로드라 instanceof 대신 HTTP 상태·이름으로 구분
+  const err = e as { status?: number; name?: string } | null;
+  const status = err?.status;
+  if (status === 401) return 'API 키가 올바르지 않아요. 키를 다시 확인해 주세요.';
+  if (status === 403) return '이 키로는 Claude를 쓸 권한이 없어요. 콘솔에서 키 권한·결제를 확인해 주세요.';
+  if (status === 400) return '요청을 처리하지 못했어요. 콘솔에서 결제(크레딧) 상태를 확인해 주세요.';
+  if (status === 429) return '요청이 많아 잠시 막혔어요. 1분 뒤 다시 시도해 주세요.';
+  if (status !== undefined && status >= 500) return 'Claude 서버가 바빠요. 잠시 후 다시 시도해 주세요.';
+  if (err?.name?.includes('Connection')) return '인터넷에 연결되지 않았어요. 연결 후 다시 시도해 주세요.';
   return '알 수 없는 오류가 났어요. 잠시 후 다시 시도해 주세요.';
 }
 

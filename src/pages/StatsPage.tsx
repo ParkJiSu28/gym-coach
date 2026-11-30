@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { RecordExport } from '../components/RecordExport';
+import { AiCoachCard } from '../components/AiCoach';
 import { Badge, Button, Card, CitationChip, Empty, WhyCard, fmtDate } from '../components/ui';
 import { BackupError, deleteSession, exportAll, importAll } from '../data/db';
 import { useAllSets, useAnalysisNow, useSessions } from '../data/hooks';
@@ -59,6 +60,8 @@ export function StatsPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-bold">분석</h1>
+
+      <AiCoachCard />
 
       <ReportCard report={report} />
       <WeeklyCard sets={sets} now={now} />

@@ -3,6 +3,7 @@ import type { Tab } from '../App';
 import { CheckinForm } from '../components/CheckinForm';
 import { Badge, Button, Card, Empty, WhyCard, fmtDate, recoveryTone } from '../components/ui';
 import { db, startSession } from '../data/db';
+import { SessionAnalysis } from '../components/AiCoach';
 import { useActiveProgram, useAllSets, useAnalysisNow, useCheckins, useOpenSession, useSessions } from '../data/hooks';
 import { MUSCLE_LABEL, type Muscle } from '../domain/types';
 import { buildContext, planDay } from '../engine/planner';
@@ -117,6 +118,7 @@ export function TodayPage({ go }: { go: (t: Tab) => void }) {
             {doneSets.length}세트 · 총 {Math.round(doneSets.reduce((a, s) => a + s.weight * s.reps, 0)).toLocaleString()}kg · {Math.max(1, Math.round((doneToday.endedAt! - doneToday.startedAt) / 60_000))}분
           </p>
           <p className="mt-1 text-xs text-slate-400">회복·분석 탭에 바로 반영됐습니다.</p>
+          {doneToday.id !== undefined && <SessionAnalysis sessionId={doneToday.id} />}
           <div className="mt-3 flex gap-2">
             <Button variant="ghost" className="flex-1" onClick={() => go('recovery')}>
               회복 보기

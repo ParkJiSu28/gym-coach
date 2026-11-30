@@ -5,8 +5,9 @@ import { PasteImport } from '../components/PasteImport';
 import { TransferCard } from '../components/TransferCard';
 import { RestTimer } from '../components/RestTimer';
 import { Badge, Button, Card, Empty, Stepper, WhyCard, fmtDuration } from '../components/ui';
-import { addSessionExercise, cancelSession, changeSessionDay, createCustomExercise, db, deleteSession, removeSessionExercise, finishSession, logSet, setSessionOrder, setSessionRest, startSession, swapExercise, updateSet } from '../data/db';
-import { useActiveProgram, useAllSets, useCheckins, useNow, useOpenSession, useSessions } from '../data/hooks';
+import { addSessionExercise, cancelSession, changeSessionDay, createCustomExercise, db, deleteSession, removeSessionExercise, finishSession, logSet, saveExerciseNote, setSessionOrder, setSessionRest, setSessionSets, setSessionSuperset, startSession, swapExercise, updateSet } from '../data/db';
+import { useActiveProgram, useAllSets, useCheckins, useNotes, useNow, useOpenSession, useSessions } from '../data/hooks';
+import { effectiveSuperset, pairSuperset, supersetPartner, unpairSuperset, workingCount } from '../engine/workoutExtras';
 import { allExercises, getExercise } from '../domain/exercises';
 import { MUSCLES, MUSCLE_LABEL, type Muscle, type ProgramExercise, type SetLog } from '../domain/types';
 import { buildContext, planExercise, type ExercisePlan } from '../engine/planner';
@@ -18,6 +19,13 @@ import { alternativesFor, replaceInProgram } from '../engine/swap';
 import { applyOrder, clampRest, moveIndex, setDayRest } from '../engine/sessionEdit';
 import { DragList } from '../components/DragList';
 import { keepScreenOn, unlockAudio } from '../lib/alert';
+
+/** 이름 + 와/과 (받침 있으면 '과') */
+function withWa(name: string): string {
+  const c = name.charCodeAt(name.length - 1);
+  const hasFinal = c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 !== 0;
+  return `${name}${hasFinal ? '과' : '와'}`;
+}
 
 /** 화면에 표시할 종목 칸: 실제 수행 종목 id + (있다면) 원래 계획 종목 id */
 interface Slot {
@@ -38,6 +46,9 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
   const [ordering, setOrdering] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
+  const [pairing, setPairing] = useState<string | null>(null);
+  const notesList = useNotes();
+  const notes = useMemo(() => new Map(notesList.map((n) => [n.exerciseId, n.text])), [notesList]);
 
   // 1분 단위(또는 데이터 변경 시)로만 컨텍스트 재계산 — 타이머 매초 갱신과 분리
   const minute = Math.floor(now / 60_000);
@@ -71,9 +82,24 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
   }, [day, sessionSets, open?.added, open?.removed, open?.swaps, open?.order]);
 
   const plans = useMemo(
-    () => slots.map((slot) => ({ slot, plan: planExercise(ctx, slot.id, slot.pe) })).filter((x): x is { slot: Slot; plan: ExercisePlan } => x.plan !== null),
-    [slots, ctx],
+    () =>
+      slots
+        .map((slot) => {
+          const plan = planExercise(ctx, slot.id, slot.pe);
+          // 운동 중에 직접 정한 세트 수가 있으면 그대로
+          const fixed = open?.sets?.[slot.id];
+          return { slot, plan: plan && fixed ? { ...plan, suggestion: { ...plan.suggestion, sets: fixed } } : plan };
+        })
+        .filter((x): x is { slot: Slot; plan: ExercisePlan } => x.plan !== null),
+    [slots, ctx, open?.sets],
   );
+
+  // 슈퍼세트: 루틴 설정(계획 종목 → 실제 종목 id 로) 위에 이번 세션 설정
+  const superset = useMemo(() => {
+    const routine: Record<string, string> = {};
+    for (const s of slots) if (s.pe?.superset) routine[s.id] = s.pe.superset;
+    return effectiveSuperset(routine, open?.superset);
+  }, [slots, open?.superset]);
 
   // 운동 중 화면 꺼짐 방지
   useEffect(() => {
@@ -132,8 +158,12 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
   const lastSet = sessionSets.at(-1);
   const restOf = (plan: ExercisePlan) => open.rest?.[plan.exercise.id] ?? plan.restSec;
   const lastPlan = plans.find((p) => p.plan.exercise.id === lastSet?.exerciseId)?.plan;
-  const restTarget = lastPlan ? restOf(lastPlan) : 120;
-  const isDone = (plan: ExercisePlan) => sessionSets.filter((x) => x.exerciseId === plan.exercise.id && !x.warmup).length >= plan.suggestion.sets;
+  const doneOf = (id: string) => workingCount(sessionSets.filter((x) => x.exerciseId === id));
+  // 슈퍼세트 짝이 아직 이번 라운드를 안 했으면 쉬지 말고 바로 짝 종목으로
+  const lastPartner = lastSet ? supersetPartner(superset, lastSet.exerciseId) : undefined;
+  const goPartner = !!lastSet && !!lastPartner && !lastSet.warmup && doneOf(lastPartner) < doneOf(lastSet.exerciseId);
+  const restTarget = goPartner ? 15 : lastPlan ? restOf(lastPlan) : 120;
+  const isDone = (plan: ExercisePlan) => doneOf(plan.exercise.id) >= plan.suggestion.sets;
   const doneCount = plans.filter((p) => isDone(p.plan)).length;
 
   async function changeRest(slot: Slot, plan: ExercisePlan, delta: number) {
@@ -142,6 +172,59 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
     await setSessionRest(open.id, slot.id, next);
     // 루틴 종목이면 루틴에도 저장 → 다음에도 이 휴식
     if (program?.id && day && slot.plannedId) await db.programs.update(program.id, { days: setDayRest(program, day.id, slot.plannedId, next).days });
+  }
+
+  async function changeSets(slot: Slot, plan: ExercisePlan, delta: number) {
+    if (!open?.id) return;
+    const next = Math.min(10, Math.max(1, plan.suggestion.sets + delta));
+    await setSessionSets(open.id, slot.id, next);
+    // 루틴 종목이면 루틴의 세트 수도 바꿔 다음에도 이대로
+    if (program?.id && day && slot.plannedId) {
+      const days = program.days.map((d) => (d.id === day.id ? { ...d, exercises: d.exercises.map((pe) => (pe.exerciseId === slot.plannedId ? { ...pe, sets: next } : pe)) } : d));
+      await db.programs.update(program.id, { days });
+    }
+  }
+
+  /** 슈퍼세트 저장: 세션 + (루틴 종목끼리면) 루틴에도 */
+  async function saveSuperset(map: Record<string, string>) {
+    if (!open?.id) return;
+    await setSessionSuperset(open.id, map);
+    if (program?.id && day) {
+      const eff = effectiveSuperset({}, map);
+      const days = program.days.map((d) => {
+        if (d.id !== day.id) return d;
+        return {
+          ...d,
+          exercises: d.exercises.map((pe) => {
+            const id = open?.swaps?.[pe.exerciseId] ?? pe.exerciseId;
+            if (!(id in map)) return pe;
+            const next = { ...pe };
+            if (eff[id]) next.superset = eff[id];
+            else delete next.superset;
+            return next;
+          }),
+        };
+      });
+      await db.programs.update(program.id, { days });
+    }
+  }
+
+  async function pairWith(a: string, b: string) {
+    if (!open?.id) return;
+    setPairing(null);
+    const base = { ...Object.fromEntries(slots.filter((s) => s.pe?.superset).map((s) => [s.id, s.pe!.superset!])), ...open.superset };
+    await saveSuperset(pairSuperset(base, a, b));
+    // 짝을 바로 아래로 옮겨 번갈아 하기 쉽게
+    const ids = plans.map((p) => p.slot.id).filter((x) => x !== b);
+    ids.splice(ids.indexOf(a) + 1, 0, b);
+    await setSessionOrder(open.id, ids);
+  }
+
+  async function unpair(a: string) {
+    if (!open?.id) return;
+    setPairing(null);
+    const base = { ...Object.fromEntries(slots.filter((s) => s.pe?.superset).map((s) => [s.id, s.pe!.superset!])), ...open.superset };
+    await saveSuperset(unpairSuperset(base, a));
   }
 
   async function saveOrder(ids: string[]) {
@@ -270,6 +353,11 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
           </div>
         </div>
         {lastSet && <RestTimer startedAt={lastSet.completedAt} defaultTarget={restTarget} now={now} setKey={lastSet.id} />}
+        {goPartner && (
+          <p className="rounded-lg bg-violet-950/60 px-3 py-1.5 text-sm font-semibold text-violet-200">
+            슈퍼세트 — 쉬지 말고 바로 {getExercise(lastPartner!)?.name}
+          </p>
+        )}
       </div>
 
       {switching && (
@@ -315,8 +403,32 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
             onRemove={() => removeExercise(slot, plan.exercise.name)}
             restSec={restOf(plan)}
             onRest={(d) => changeRest(slot, plan, d)}
+            onSets={(d) => changeSets(slot, plan, d)}
+            note={notes.get(plan.exercise.id)}
+            superset={superset[slot.id] ? { letter: superset[slot.id]!, partner: getExercise(supersetPartner(superset, slot.id) ?? '')?.name } : undefined}
+            onSuperset={() => setPairing(pairing === slot.id ? null : slot.id)}
           />
-          {swapping?.id === slot.id && <SwapPicker slot={slot} canApplyToRoutine={!!slot.plannedId && !!day} onPick={(to, routine) => doSwap(slot, to, routine)} onClose={() => setSwapping(null)} />}
+          {pairing === slot.id && (
+            <Card title="슈퍼세트" right={<Button variant="subtle" onClick={() => setPairing(null)}>닫기</Button>} className="border-violet-700">
+              <p className="mb-2 text-xs text-slate-400">두 종목을 쉬지 않고 번갈아 합니다. 짝 종목은 바로 아래로 옮기고, 루틴 종목이면 다음에도 묶여 있어요.</p>
+              <div className="space-y-1.5">
+                {plans
+                  .filter((p) => p.slot.id !== slot.id)
+                  .map((p) => (
+                    <Button key={p.slot.id} variant="ghost" className="w-full" onClick={() => pairWith(slot.id, p.slot.id)}>
+                      {withWa(p.plan.exercise.name)} 묶기{superset[p.slot.id] ? ` (지금 ${superset[p.slot.id]} 그룹)` : ''}
+                    </Button>
+                  ))}
+                {plans.length < 2 && <p className="text-sm text-slate-400">함께 묶을 종목을 먼저 추가하세요.</p>}
+                {superset[slot.id] && (
+                  <Button variant="subtle" className="w-full" onClick={() => unpair(slot.id)}>
+                    슈퍼세트 해제
+                  </Button>
+                )}
+              </div>
+            </Card>
+          )}
+          {swapping?.id === slot.id && <SwapPicker slot={slot} notes={notes} canApplyToRoutine={!!slot.plannedId && !!day} onPick={(to, routine) => doSwap(slot, to, routine)} onClose={() => setSwapping(null)} />}
         </div>
       ))}
 
@@ -327,7 +439,7 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
       )}
 
       {picker ? (
-        <ExercisePicker onPick={addExercise} onClose={() => setPicker(false)} />
+        <ExercisePicker notes={notes} onPick={addExercise} onClose={() => setPicker(false)} />
       ) : (
         <Button variant="ghost" className="w-full" onClick={() => (setNotice(null), setPicker(true))}>
           + 운동 추가
@@ -385,6 +497,10 @@ function ExerciseLogCard({
   onRemove,
   restSec,
   onRest,
+  onSets,
+  note,
+  superset,
+  onSuperset,
 }: {
   plan: ExercisePlan;
   sessionId: number;
@@ -395,6 +511,10 @@ function ExerciseLogCard({
   onRemove: () => void;
   restSec: number;
   onRest: (delta: number) => void;
+  onSets: (delta: number) => void;
+  note?: string;
+  superset?: { letter: string; partner?: string };
+  onSuperset: () => void;
 }) {
   const s = plan.suggestion;
   const inc = plan.exercise.increment || 1;
@@ -404,9 +524,11 @@ function ExerciseLogCard({
   const [reps, setRepsRaw] = useState(initReps);
   const [rir, setRir] = useState<number | null>(null);
   const [warmup, setWarmup] = useState(false);
+  const [drop, setDrop] = useState(false);
+  const [noteDraft, setNoteDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
-  const working = done.filter((d) => !d.warmup);
+  const working = done.filter((d) => !d.warmup && !d.drop);
   const complete = working.length >= s.sets;
   const [more, setMore] = useState(false);
   const showInputs = !complete || more;
@@ -425,8 +547,9 @@ function ExerciseLogCard({
     unlockAudio();
     setBusy(true);
     try {
-      await logSet({ sessionId, exerciseId: plan.exercise.id, weight, reps, rir: rir ?? DEFAULT_UNKNOWN_RIR, rirEstimated: rir === null, warmup });
+      await logSet({ sessionId, exerciseId: plan.exercise.id, weight, reps, rir: rir ?? DEFAULT_UNKNOWN_RIR, rirEstimated: rir === null, warmup, ...(drop && !warmup ? { drop: true } : {}) });
       setWarmup(false);
+      setDrop(false);
       setMore(false);
     } finally {
       setBusy(false);
@@ -462,6 +585,39 @@ function ExerciseLogCard({
         ))}
       </div>
       {swappedFrom && <p className="mb-1 text-xs text-sky-300">↺ {swappedFrom} 대신</p>}
+      {superset && (
+        <p className="mb-1 text-xs font-semibold text-violet-300">
+          슈퍼세트 {superset.letter}
+          {superset.partner ? ` · ${withWa(superset.partner)} 번갈아` : ''}
+        </p>
+      )}
+      {noteDraft !== null ? (
+        <div className="mb-2 space-y-1.5">
+          <textarea
+            aria-label={`${plan.exercise.name} 메모`}
+            autoFocus
+            rows={2}
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder="예: 시트 높이 4, 어깨 내리고 천천히"
+            className="w-full rounded-xl border border-amber-700 bg-slate-950 px-3 py-2 text-base outline-none"
+          />
+          <div className="flex gap-2">
+            <Button variant="ghost" className="flex-1" onClick={() => setNoteDraft(null)}>
+              취소
+            </Button>
+            <Button className="flex-1" onClick={() => void saveExerciseNote(plan.exercise.id, noteDraft).then(() => setNoteDraft(null))}>
+              메모 저장
+            </Button>
+          </div>
+        </div>
+      ) : (
+        note && (
+          <button type="button" onClick={() => setNoteDraft(note)} className="mb-2 block w-full rounded-lg bg-amber-950/40 px-3 py-1.5 text-left text-sm whitespace-pre-wrap text-amber-200">
+            📝 {note}
+          </button>
+        )
+      )}
       <p className="text-sm text-slate-300 tabular-nums">
         <Badge tone="sky">{ACTION_LABEL[s.action]}</Badge> 목표 {s.weight === null ? '무게 찾기' : `${s.weight}kg`} × {s.repsTarget}회 · RIR {s.rir} · 범위 {plan.repMin}~{plan.repMax}회
       </p>
@@ -471,7 +627,7 @@ function ExerciseLogCard({
       {done.length > 0 && (
         <ol className="mt-3 space-y-1">
           {done.map((d) => {
-            const label = d.warmup ? 'W' : String(++workNo);
+            const label = d.warmup ? 'W' : d.drop ? 'D' : String(++workNo);
             return editing === d.id ? (
               <SetEditor key={d.id} set={d} inc={inc} onDone={() => setEditing(null)} />
             ) : (
@@ -493,8 +649,28 @@ function ExerciseLogCard({
         </ol>
       )}
 
+      <div className="mt-2 flex flex-wrap gap-2 text-xs">
+        <button type="button" onClick={() => setNoteDraft(note ?? '')} className="h-8 rounded-lg border border-slate-700 px-2.5 text-slate-200">
+          {note ? '메모 수정' : '📝 메모'}
+        </button>
+        <button type="button" onClick={onSuperset} className={`h-8 rounded-lg border px-2.5 ${superset ? 'border-violet-600 text-violet-200' : 'border-slate-700 text-slate-200'}`}>
+          {superset ? `슈퍼세트 ${superset.letter}` : '슈퍼세트'}
+        </button>
+      </div>
+
       <div className="mt-2 flex items-center gap-2 text-sm">
-        <span className="text-slate-400">세트 사이</span>
+        <span className="w-14 text-slate-400">목표</span>
+        <button type="button" aria-label="세트 줄이기" onClick={() => onSets(-1)} disabled={s.sets <= 1} className="h-8 w-10 rounded-lg bg-slate-800 disabled:opacity-30">
+          −1
+        </button>
+        <span className="min-w-20 text-center font-semibold tabular-nums">{s.sets}세트</span>
+        <button type="button" aria-label="세트 늘리기" onClick={() => onSets(1)} disabled={s.sets >= 10} className="h-8 w-10 rounded-lg bg-slate-800 disabled:opacity-30">
+          +1
+        </button>
+      </div>
+
+      <div className="mt-2 flex items-center gap-2 text-sm">
+        <span className="w-14 text-slate-400">세트 사이</span>
         <button type="button" aria-label="휴식 줄이기" onClick={() => onRest(-15)} className="h-8 w-10 rounded-lg bg-slate-800">
           −15
         </button>
@@ -520,8 +696,12 @@ function ExerciseLogCard({
       </div>
       <div className="mt-3 flex items-center gap-3">
         <label className="flex items-center gap-1.5 text-sm text-slate-400">
-          <input type="checkbox" checked={warmup} onChange={(e) => setWarmup(e.target.checked)} className="h-4 w-4 accent-emerald-500" />
+          <input type="checkbox" checked={warmup} onChange={(e) => (setWarmup(e.target.checked), e.target.checked && setDrop(false))} className="h-4 w-4 accent-emerald-500" />
           워밍업
+        </label>
+        <label className="flex items-center gap-1.5 text-sm text-slate-400">
+          <input type="checkbox" checked={drop} onChange={(e) => (setDrop(e.target.checked), e.target.checked && setWarmup(false))} className="h-4 w-4 accent-violet-500" />
+          드랍
         </label>
         <Button className="flex-1 py-3" onClick={add} disabled={busy || reps <= 0}>
           세트 완료 ✓
@@ -576,20 +756,26 @@ function SetEditor({ set, inc, onDone }: { set: SetLog; inc: number; onDone: () 
 
 function SwapPicker({
   slot,
+  notes,
   canApplyToRoutine,
   onPick,
   onClose,
 }: {
   slot: Slot;
+  notes: Map<string, string>;
   canApplyToRoutine: boolean;
   onPick: (to: string, alsoRoutine: boolean) => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
+  const [muscle, setMuscle] = useState<Muscle>(() => (Object.entries(getExercise(slot.id)?.muscles ?? {}).find(([, c]) => c >= 1)?.[0] as Muscle | undefined) ?? 'chest');
   const base = slot.plannedId ?? slot.id;
   const alts = alternativesFor(slot.id, 8);
-  const list = q.trim() ? allExercises().filter((e) => e.id !== slot.id && e.name.includes(q.trim())) : alts;
+  const query = q.trim();
+  const squash = (t: string) => t.replace(/\s/g, '');
+  const list = query ? allExercises().filter((e) => e.id !== slot.id && squash(e.name).includes(squash(query))) : alts;
+  const exact = allExercises().some((e) => e.name === query);
 
   return (
     <Card title="종목 교체" right={<Button variant="subtle" onClick={onClose}>닫기</Button>} className="border-sky-800">
@@ -598,6 +784,7 @@ function SwapPicker({
           <p className="text-sm">
             <b>{getExercise(chosen)?.name}</b>(으)로 바꿉니다.
           </p>
+          {notes.get(chosen) && <p className="rounded-lg bg-amber-950/40 px-3 py-1.5 text-sm text-amber-200">📝 {notes.get(chosen)}</p>}
           <div className="flex gap-2">
             <Button variant="ghost" className="flex-1" onClick={() => onPick(chosen, false)}>
               이번만
@@ -616,13 +803,27 @@ function SwapPicker({
         </div>
       ) : (
         <>
-          <p className="mb-2 text-xs text-slate-400">같은 부위를 자극하는 종목입니다. 처음 하는 종목은 "무게 찾기"부터 시작합니다.</p>
+          <p className="mb-2 text-xs text-slate-400">같은 부위를 자극하는 종목입니다. 처음 하는 종목은 "무게 찾기"부터 시작합니다. 목록에 없으면 이름을 입력해 새로 만드세요.</p>
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="다른 종목 검색"
+            placeholder="다른 종목 검색 또는 새 이름"
             className="mb-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base outline-none focus:border-emerald-500"
           />
+          {query && !exact && (
+            <div className="mb-2 space-y-2 rounded-xl border border-emerald-700 p-2">
+              <select aria-label="새 종목 주로 쓰는 부위" value={muscle} onChange={(e) => setMuscle(e.target.value as Muscle)} className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-base">
+                {MUSCLES.map((m) => (
+                  <option key={m} value={m}>
+                    주로 쓰는 부위: {MUSCLE_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+              <Button className="w-full" onClick={async () => setChosen(await createCustomExercise({ name: query, muscle, compound: false }))}>
+                "{query}" 새 종목으로 만들어 교체
+              </Button>
+            </div>
+          )}
           <ul className="max-h-72 space-y-1 overflow-y-auto">
             {base !== slot.id && (
               <li>
@@ -633,9 +834,12 @@ function SwapPicker({
             )}
             {list.map((e) => (
               <li key={e.id}>
-                <button type="button" onClick={() => setChosen(e.id)} className="flex w-full justify-between rounded-lg px-3 py-2 text-left hover:bg-slate-800">
-                  <span>{e.name}</span>
-                  <span className="text-xs text-slate-500">{e.compound ? '복합' : '고립'}</span>
+                <button type="button" onClick={() => setChosen(e.id)} className="w-full rounded-lg px-3 py-2 text-left hover:bg-slate-800">
+                  <span className="flex justify-between">
+                    <span>{e.name}</span>
+                    <span className="text-xs text-slate-500">{e.compound ? '복합' : '고립'}</span>
+                  </span>
+                  {notes.get(e.id) && <span className="block truncate text-xs text-amber-300">📝 {notes.get(e.id)}</span>}
                 </button>
               </li>
             ))}
@@ -648,7 +852,7 @@ function SwapPicker({
 
 // ─────────────────────────────── 운동 추가
 
-function ExercisePicker({ onPick, onClose }: { onPick: (id: string) => void; onClose: () => void }) {
+function ExercisePicker({ notes, onPick, onClose }: { notes: Map<string, string>; onPick: (id: string) => void; onClose: () => void }) {
   const [q, setQ] = useState('');
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
@@ -689,14 +893,17 @@ function ExercisePicker({ onPick, onClose }: { onPick: (id: string) => void; onC
       <ul className="max-h-72 space-y-1 overflow-y-auto">
         {list.map((e) => (
           <li key={e.id}>
-            <button type="button" onClick={() => onPick(e.id)} className="flex w-full justify-between rounded-lg px-3 py-2 text-left hover:bg-slate-800">
-              <span>{e.name}</span>
-              <span className="text-xs text-slate-500">
-                {(Object.entries(e.muscles) as [Muscle, number][])
-                  .filter(([, c]) => c >= 1)
-                  .map(([m]) => MUSCLE_LABEL[m])
-                  .join('·')}
+            <button type="button" onClick={() => onPick(e.id)} className="w-full rounded-lg px-3 py-2 text-left hover:bg-slate-800">
+              <span className="flex justify-between">
+                <span>{e.name}</span>
+                <span className="text-xs text-slate-500">
+                  {(Object.entries(e.muscles) as [Muscle, number][])
+                    .filter(([, c]) => c >= 1)
+                    .map(([m]) => MUSCLE_LABEL[m])
+                    .join('·')}
+                </span>
               </span>
+              {notes.get(e.id) && <span className="block truncate text-xs text-amber-300">📝 {notes.get(e.id)}</span>}
             </button>
           </li>
         ))}

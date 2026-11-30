@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useState } from 'react';
-import type { Checkin, Program, SetLog, WorkoutSession } from '../domain/types';
+import type { AiNote, Checkin, ExerciseNote, Program, SetLog, WorkoutSession } from '../domain/types';
 import { db } from './db';
 
 const EMPTY_SETS: SetLog[] = [];
@@ -45,4 +45,22 @@ export function useActiveProgram(): Program | null | undefined {
 /** undefined = 로딩 중, null = 진행 중인 세션 없음 */
 export function useOpenSession(): WorkoutSession | null | undefined {
   return useLiveQuery(async () => (await db.sessions.filter((s) => !s.endedAt).first()) ?? null, []);
+}
+
+const EMPTY_NOTES: ExerciseNote[] = [];
+const EMPTY_AI: AiNote[] = [];
+const EMPTY_PROGRAMS: Program[] = [];
+
+/** 종목 메모 전체 */
+export function useNotes(): ExerciseNote[] {
+  return useLiveQuery(() => db.notes.toArray(), [], EMPTY_NOTES);
+}
+
+/** Claude 코멘트 (최신순) */
+export function useAiNotes(): AiNote[] {
+  return useLiveQuery(() => db.aiNotes.orderBy('createdAt').reverse().toArray(), [], EMPTY_AI);
+}
+
+export function usePrograms(): Program[] {
+  return useLiveQuery(() => db.programs.toArray(), [], EMPTY_PROGRAMS);
 }

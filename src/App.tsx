@@ -1,23 +1,23 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { useOpenSession } from './data/hooks';
-import { GuidePage } from './pages/GuidePage';
 import { LogPage } from './pages/LogPage';
 import { ProgramPage } from './pages/ProgramPage';
 import { RecoveryPage } from './pages/RecoveryPage';
 import { TodayPage } from './pages/TodayPage';
+import { WeekPage } from './pages/WeekPage';
 
 // 차트 라이브러리(recharts)가 커서 분석 탭은 지연 로드
 const StatsPage = lazy(() => import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })));
 
-export type Tab = 'today' | 'log' | 'recovery' | 'stats' | 'program' | 'guide';
+export type Tab = 'today' | 'log' | 'recovery' | 'stats' | 'program' | 'week';
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'today', label: '오늘', icon: '☀' },
   { id: 'log', label: '기록', icon: '✎' },
+  { id: 'week', label: '주간', icon: '7' },
   { id: 'recovery', label: '회복', icon: '♥' },
   { id: 'stats', label: '분석', icon: '▤' },
   { id: 'program', label: '루틴', icon: '▦' },
-  { id: 'guide', label: '가이드', icon: '?' },
 ];
 
 function readHash(): Tab {
@@ -45,6 +45,7 @@ export default function App() {
       <main className="flex-1 px-4 pt-4 pb-28">
         {tab === 'today' && <TodayPage go={go} />}
         {tab === 'log' && <LogPage go={go} />}
+        {tab === 'week' && <WeekPage />}
         {tab === 'recovery' && <RecoveryPage />}
         {tab === 'stats' && (
           <Suspense fallback={<p className="text-sm text-slate-400">불러오는 중…</p>}>
@@ -52,7 +53,6 @@ export default function App() {
           </Suspense>
         )}
         {tab === 'program' && <ProgramPage />}
-        {tab === 'guide' && <GuidePage />}
       </main>
       <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-800 bg-slate-950/95 backdrop-blur" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
         <ul className="mx-auto grid max-w-xl grid-cols-6">
