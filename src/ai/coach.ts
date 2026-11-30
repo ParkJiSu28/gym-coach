@@ -1,32 +1,123 @@
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsNonStreaming } from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import { decryptKey, encryptKey, isValidApiKey, isVaultBlob, validPin, VaultError, type VaultBlob } from './keyVault';
 import { SAVE_ROUTINE_TOOL } from './prompts';
 
 /**
  * Claude 코치 연결. 사용자가 입력한 Anthropic API 키로 휴대폰에서 바로 호출한다.
- * 키는 이 기기 브라우저(localStorage)에만 저장된다.
+ * 키는 PIN 으로 암호화한 상태로만 이 기기에 저장되고(keyVault), 원문은 잠금 해제한 동안 메모리에만 있다.
+ * 앱을 닫거나 15분 넘게 다른 앱에 가 있으면 자동으로 잠긴다.
  */
 
 export const COACH_MODEL = 'claude-opus-5-5';
-const KEY_STORAGE = 'gym.claudeApiKey';
+const VAULT_STORAGE = 'gym.claudeKeyVault';
+/** 이전 버전이 평문으로 저장하던 자리 — 발견하면 PIN 으로 잠그도록 안내하고 지운다 */
+const LEGACY_STORAGE = 'gym.claudeApiKey';
+const AUTO_LOCK_MS = 15 * 60_000;
+const MAX_TRIES = 5;
+const COOLDOWN_MS = 60_000;
 
 export type CreateFn = (params: MessageCreateParamsNonStreaming) => Promise<BetaMessage>;
+export type KeyState = 'none' | 'legacy' | 'locked' | 'unlocked';
 
-export function loadApiKey(): string | null {
+let sessionKey: string | null = null;
+let hiddenAt: number | null = null;
+let failed = 0;
+let blockedUntil = 0;
+
+const emit = () => window.dispatchEvent(new Event('claude-key-changed'));
+
+function read(name: string): string | null {
   try {
-    return localStorage.getItem(KEY_STORAGE) || null;
+    return localStorage.getItem(name);
   } catch {
     return null;
   }
 }
 
-export function saveApiKey(key: string | null): void {
+function readVault(): VaultBlob | null {
   try {
-    if (key?.trim()) localStorage.setItem(KEY_STORAGE, key.trim());
-    else localStorage.removeItem(KEY_STORAGE);
+    const v: unknown = JSON.parse(read(VAULT_STORAGE) ?? 'null');
+    return isVaultBlob(v) ? v : null;
   } catch {
-    /* 저장 불가(사생활 보호 모드 등) */
+    return null;
   }
-  window.dispatchEvent(new Event('claude-key-changed'));
+}
+
+export function keyState(): KeyState {
+  if (sessionKey) return 'unlocked';
+  if (readVault()) return 'locked';
+  if (read(LEGACY_STORAGE)) return 'legacy';
+  return 'none';
+}
+
+/** 잠금 해제된 키 (잠겨 있으면 null) */
+export function getKey(): string | null {
+  return sessionKey;
+}
+
+/** 새 키를 PIN 으로 암호화해 저장 (legacy 평문은 삭제) */
+export async function storeKey(apiKey: string, pin: string): Promise<void> {
+  if (!isValidApiKey(apiKey)) throw new CoachError('API 키 형식이 아니에요. sk-ant- 로 시작하는 키를 넣어 주세요.');
+  if (!validPin(pin)) throw new CoachError('PIN은 숫자 6자리 이상, 같은 숫자나 연속 숫자는 안 돼요.');
+  const blob = await encryptKey(apiKey, pin);
+  try {
+    localStorage.setItem(VAULT_STORAGE, JSON.stringify(blob));
+    localStorage.removeItem(LEGACY_STORAGE);
+  } catch {
+    throw new CoachError('이 브라우저에 저장할 수 없어요 (사생활 보호 모드인지 확인해 주세요).');
+  }
+  sessionKey = apiKey.trim();
+  emit();
+}
+
+/** 이전 버전 평문 키를 PIN 으로 잠금 */
+export async function migrateLegacyKey(pin: string): Promise<void> {
+  const legacy = read(LEGACY_STORAGE);
+  if (!legacy) throw new CoachError('옮길 키가 없어요.');
+  await storeKey(legacy, pin);
+}
+
+export async function unlockKey(pin: string): Promise<void> {
+  const now = Date.now();
+  if (now < blockedUntil) throw new CoachError(`PIN을 여러 번 틀렸어요. ${Math.ceil((blockedUntil - now) / 1000)}초 뒤 다시 시도해 주세요.`);
+  const blob = readVault();
+  if (!blob) throw new CoachError('저장된 키가 없어요.');
+  try {
+    sessionKey = await decryptKey(blob, pin);
+    failed = 0;
+    emit();
+  } catch (e) {
+    failed += 1;
+    if (failed >= MAX_TRIES) {
+      blockedUntil = Date.now() + COOLDOWN_MS * 2 ** Math.min(4, failed - MAX_TRIES);
+    }
+    throw e instanceof VaultError ? new CoachError(e.message) : e;
+  }
+}
+
+export function lockKey(): void {
+  sessionKey = null;
+  emit();
+}
+
+/** 이 기기에서 키 완전 삭제 */
+export function forgetKey(): void {
+  sessionKey = null;
+  try {
+    localStorage.removeItem(VAULT_STORAGE);
+    localStorage.removeItem(LEGACY_STORAGE);
+  } catch {
+    /* 무시 */
+  }
+  emit();
+}
+
+// 다른 앱에 오래 가 있으면 자동 잠금
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else if (hiddenAt !== null && Date.now() - hiddenAt > AUTO_LOCK_MS && sessionKey) lockKey();
+  });
 }
 
 /** SDK 는 Claude 를 실제로 부를 때만 불러온다 (첫 화면 로딩을 가볍게) */
