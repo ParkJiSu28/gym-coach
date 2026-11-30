@@ -74,6 +74,26 @@ export interface WorkoutSession {
   added?: string[];
   /** 이번 세션에서 뺀 종목 id (루틴 종목 숨김) */
   removed?: string[];
+  /** 이번 세션에서 정한 종목별 목표 세트 수 */
+  sets?: Record<string, number>;
+  /** 슈퍼세트 묶음: 종목 id → 그룹 글자 ('' = 루틴 설정도 해제) */
+  superset?: Record<string, string>;
+}
+
+/** 종목별 메모 (운동할 때 카드에 같이 보임) */
+export interface ExerciseNote {
+  exerciseId: string;
+  text: string;
+  updatedAt: number;
+}
+
+/** Claude 코치 코멘트 */
+export interface AiNote {
+  id?: number;
+  kind: 'session' | 'weekly';
+  sessionId?: number;
+  text: string;
+  createdAt: number;
 }
 
 export interface SetLog {
@@ -91,6 +111,8 @@ export interface SetLog {
   warmup?: boolean;
   /** RIR 을 직접 재지 않아 기본값으로 채운 경우 true */
   rirEstimated?: boolean;
+  /** 드랍세트 (직전 세트에 이어 무게만 내려 바로 한 세트 — 목표 세트 수에는 안 셈) */
+  drop?: boolean;
 }
 
 /** 주관적 컨디션 체크인 (1 = 최악, 5 = 최상). soreness 는 5 = 근육통 없음, stress 는 5 = 스트레스 없음. */
@@ -112,6 +134,8 @@ export interface ProgramExercise {
   /** 가져온 루틴에서 계산한 다음 목표 (기록이 없을 때 첫 처방에 사용) */
   targetWeight?: number;
   targetReps?: number;
+  /** 슈퍼세트 그룹 글자 (같은 글자끼리 번갈아) */
+  superset?: string;
 }
 
 export interface ProgramDay {

@@ -33,7 +33,7 @@ export interface PromptInput {
 }
 
 export function buildClaudePrompt(input: PromptInput): string {
-  const { sessions, now, weeks = 8 } = input;
+  const { now, weeks = 8 } = input;
   const since = now - weeks * 7 * 86_400_000;
   const sets = input.sets.filter((s) => !s.warmup && s.completedAt >= since);
   const L: string[] = [];
@@ -50,6 +50,24 @@ export function buildClaudePrompt(input: PromptInput): string {
   L.push('- RIR(실패까지 남은 횟수)은 따로 재지 않았어. 기록의 RIR 은 추정값');
   L.push('');
 
+  L.push(...recordSections(input));
+
+  L.push('[답변 형식] 루틴을 앱에 그대로 붙여넣을 거라, 루틴 부분은 꼭 아래 형식으로 써 줘. 표나 "4×8-10" 같은 다른 표기 말고 한 종목당 한 줄, 칸은 | 로 구분. 설명은 형식 밖에 자유롭게.');
+  L.push('### 상체A');
+  L.push('- 바벨 벤치프레스 | 4세트 | 6-10회 | 60kg | 휴식 150초');
+  L.push('- 랫 풀다운 | 3세트 | 8-12회 | 50kg | 휴식 120초');
+  L.push('### 하체A');
+  L.push('- …');
+  L.push('(종목 이름은 흔히 쓰는 한국어 이름, 무게는 내 기록 기준 첫 주 시작 무게. 루틴 이름은 ### 로 시작)');
+  return L.join('\n');
+}
+
+/** 내 기록 부분 (최근 N주 기록·종목별 추이·부위별 주간 세트·지금 루틴·루틴별 최근 수행) — Claude 상담에도 사용 */
+export function recordSections(input: PromptInput): string[] {
+  const { sessions, now, weeks = 8 } = input;
+  const since = now - weeks * 7 * 86_400_000;
+  const sets = input.sets.filter((s) => !s.warmup && s.completedAt >= since);
+  const L: string[] = [];
   L.push(`[최근 ${weeks}주 운동 기록] (워밍업 제외, 무게kg×횟수)`);
   if (sets.length === 0) L.push('기록 없음');
   const bySession = new Map<number, SetLog[]>();
@@ -81,15 +99,7 @@ export function buildClaudePrompt(input: PromptInput): string {
     L.push('');
     L.push(...routineLatestLog(input.program, sessions, input.sets));
   }
-
-  L.push('[답변 형식] 루틴을 앱에 그대로 붙여넣을 거라, 루틴 부분은 꼭 아래 형식으로 써 줘. 표나 "4×8-10" 같은 다른 표기 말고 한 종목당 한 줄, 칸은 | 로 구분. 설명은 형식 밖에 자유롭게.');
-  L.push('### 상체A');
-  L.push('- 바벨 벤치프레스 | 4세트 | 6-10회 | 60kg | 휴식 150초');
-  L.push('- 랫 풀다운 | 3세트 | 8-12회 | 50kg | 휴식 120초');
-  L.push('### 하체A');
-  L.push('- …');
-  L.push('(종목 이름은 흔히 쓰는 한국어 이름, 무게는 내 기록 기준 첫 주 시작 무게. 루틴 이름은 ### 로 시작)');
-  return L.join('\n');
+  return L;
 }
 
 // ─────────────────────────────── 받기

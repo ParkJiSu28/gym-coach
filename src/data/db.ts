@@ -2,7 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import { allExercises, getExercise, registerCustomExercises } from '../domain/exercises';
 import { clampRest } from '../engine/sessionEdit';
 import { workingSets, type RoutineDay } from '../engine/routineImport';
-import type { Checkin, Exercise, Muscle, Program, SetLog, WorkoutSession } from '../domain/types';
+import type { AiNote, Checkin, Exercise, ExerciseNote, Muscle, Program, SetLog, WorkoutSession } from '../domain/types';
 import {
   DEFAULT_UNKNOWN_RIR,
   ManualRecordError,
@@ -18,6 +18,8 @@ export class GymDB extends Dexie {
   checkins!: Table<Checkin, number>;
   programs!: Table<Program, number>;
   customExercises!: Table<Exercise, string>;
+  notes!: Table<ExerciseNote, string>;
+  aiNotes!: Table<AiNote, number>;
 
   constructor(name = 'gym-coach') {
     super(name);
@@ -27,6 +29,11 @@ export class GymDB extends Dexie {
       checkins: '++id, date',
       programs: '++id, createdAt',
       customExercises: 'id',
+    });
+    // v2: 표만 추가 (기존 기록은 그대로)
+    this.version(2).stores({
+      notes: 'exerciseId',
+      aiNotes: '++id, kind, sessionId, createdAt',
     });
   }
 }
@@ -104,6 +111,33 @@ export async function changeSessionDay(id: number, init: Pick<WorkoutSession, 'p
   if (!init.dayId) delete next.dayId;
   if (init.programId === undefined) delete next.programId;
   await database.sessions.put(next);
+}
+
+/** 운동 중 종목별 목표 세트 수 (1~10) */
+export async function setSessionSets(id: number, exerciseId: string, sets: number, database: GymDB = db): Promise<void> {
+  const s = await database.sessions.get(id);
+  if (!s) throw new Error('세션을 찾을 수 없습니다.');
+  await database.sessions.update(id, { sets: { ...s.sets, [exerciseId]: Math.min(10, Math.max(1, Math.round(sets))) } });
+}
+
+/** 운동 중 슈퍼세트 묶음 저장 */
+export async function setSessionSuperset(id: number, superset: Record<string, string>, database: GymDB = db): Promise<void> {
+  await database.sessions.update(id, { superset });
+}
+
+/** 종목 메모 저장. 비우면 삭제 */
+export async function saveExerciseNote(exerciseId: string, text: string, database: GymDB = db): Promise<void> {
+  const t = text.trim();
+  if (!t) await database.notes.delete(exerciseId);
+  else await database.notes.put({ exerciseId, text: t, updatedAt: Date.now() });
+}
+
+/** Claude 코멘트 저장 (같은 세션 코멘트는 새로 받은 것으로 교체) */
+export async function saveAiNote(note: Omit<AiNote, 'id' | 'createdAt'> & { createdAt?: number }, database: GymDB = db): Promise<number> {
+  return database.transaction('rw', database.aiNotes, async () => {
+    if (note.kind === 'session' && note.sessionId !== undefined) await database.aiNotes.where('sessionId').equals(note.sessionId).delete();
+    return database.aiNotes.add({ ...note, createdAt: note.createdAt ?? Date.now() });
+  });
 }
 
 /** 운동 중 종목 추가: 세션에 저장해 화면을 나갔다 와도 남게. 뺐던 종목이면 다시 보이게 */
@@ -271,6 +305,9 @@ export interface Backup {
   checkins: Checkin[];
   programs: Program[];
   customExercises: Exercise[];
+  /** v2 부터 (예전 백업엔 없음) */
+  notes?: ExerciseNote[];
+  aiNotes?: AiNote[];
 }
 
 export async function exportAll(database: GymDB = db): Promise<Backup> {
@@ -282,6 +319,8 @@ export async function exportAll(database: GymDB = db): Promise<Backup> {
     checkins: await database.checkins.toArray(),
     programs: await database.programs.toArray(),
     customExercises: await database.customExercises.toArray(),
+    notes: await database.notes.toArray(),
+    aiNotes: await database.aiNotes.toArray(),
   };
 }
 
@@ -313,13 +352,22 @@ export function validateBackup(raw: unknown): Backup {
 export async function importAll(raw: unknown, database: GymDB = db): Promise<void> {
   const b = validateBackup(raw);
   const tables = [database.sessions, database.sets, database.checkins, database.programs, database.customExercises];
-  await database.transaction('rw', tables, async () => {
+  await database.transaction('rw', [...tables, database.notes, database.aiNotes], async () => {
     await Promise.all(tables.map((t) => t.clear()));
     await database.sessions.bulkAdd(b.sessions);
     await database.sets.bulkAdd(b.sets);
     await database.checkins.bulkAdd(b.checkins);
     await database.programs.bulkAdd(b.programs);
     await database.customExercises.bulkAdd(b.customExercises);
+    // 예전 백업엔 메모·코멘트가 없음 → 그때는 지금 기기의 메모·코멘트를 그대로 둔다
+    if (Array.isArray(b.notes)) {
+      await database.notes.clear();
+      await database.notes.bulkAdd(b.notes);
+    }
+    if (Array.isArray(b.aiNotes)) {
+      await database.aiNotes.clear();
+      await database.aiNotes.bulkAdd(b.aiNotes);
+    }
   });
   registerCustomExercises(b.customExercises);
 }
