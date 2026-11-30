@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { checkApiKey, coachErrorMessage, forgetKey, getKey, keyState, lockKey, migrateLegacyKey, storeKey, unlockKey, type KeyState } from '../ai/coach';
-import { isValidApiKey, maskKey, validPin } from '../ai/keyVault';
+import { isValidApiKey, maskKey, normalizeApiKey, validPin } from '../ai/keyVault';
 import { Button, Card } from './ui';
 
 function useKeyState(): { state: KeyState; key: string | null } {
@@ -21,6 +21,14 @@ function useKeyState(): { state: KeyState; key: string | null } {
 /** 잠금 해제된 Claude API 키 (없거나 잠겨 있으면 null) */
 export function useApiKey(): string | null {
   return useKeyState().key;
+}
+
+/** 키가 왜 안 맞는지 구체적으로 (키 내용은 보여주지 않음) */
+function keyHint(k: string): string {
+  if (!k.startsWith('sk-ant-')) return `"sk-ant-"로 시작해야 하는데 지금은 "${k.slice(0, 7)}"로 시작해요. 키 전체를 다시 복사해 붙여넣어 주세요.`;
+  const bad = [...new Set(k.slice(7).replace(/[A-Za-z0-9_-]/g, ''))];
+  if (bad.length) return `키에 들어갈 수 없는 문자(${bad.join(' ')})가 섞여 있어요. 키를 다시 복사해 붙여넣어 주세요.`;
+  return `키가 너무 짧아요 (${k.length}자). 일부만 복사된 것 같아요. 콘솔에서 키 전체를 복사해 주세요.`;
 }
 
 const inputCls = 'w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base outline-none focus:border-emerald-500';
@@ -163,11 +171,11 @@ export function ClaudeConnect() {
         <li>콘솔에서 월 사용 한도를 꼭 걸어 두세요. 쓴 만큼 과금돼요 (운동 분석 1회 약 50~100원).</li>
       </ul>
       <div className="mt-3 space-y-2">
-        <input type="password" autoComplete="off" spellCheck={false} aria-label="Claude API 키" placeholder="sk-ant-..." value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={inputCls} />
+        <input type="password" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-label="Claude API 키" placeholder="sk-ant-..." value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={inputCls} />
         <PinInput label="PIN 정하기 (숫자 6자리 이상)" value={pin} onChange={setPin} />
         <PinInput label="PIN 한 번 더" value={pin2} onChange={setPin2} />
       </div>
-      {apiKey && !isValidApiKey(apiKey) && <p className="mt-2 text-sm text-amber-300">sk-ant- 로 시작하는 Anthropic API 키가 아니에요.</p>}
+      {apiKey && !isValidApiKey(apiKey) && <p className="mt-2 text-sm text-amber-300">{keyHint(normalizeApiKey(apiKey))}</p>}
       {errorLine}
       <div className="mt-2 flex gap-2">
         {changing && (
@@ -187,7 +195,7 @@ export function ClaudeConnect() {
           disabled={busy || !isValidApiKey(apiKey) || !validPin(pin) || pin !== pin2}
           onClick={() =>
             act(async () => {
-              await checkApiKey(apiKey.trim());
+              await checkApiKey(normalizeApiKey(apiKey));
               await storeKey(apiKey, pin);
             })
           }

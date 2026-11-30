@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decryptKey, encryptKey, isValidApiKey, maskKey, validPin, VaultError } from './keyVault';
+import { decryptKey, encryptKey, isValidApiKey, maskKey, normalizeApiKey, validPin, VaultError } from './keyVault';
 
 const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -41,6 +41,13 @@ describe('입력 검사', () => {
     expect(validPin('123456')).toBe(false);
     expect(validPin('654321')).toBe(false);
     expect(validPin('48a913')).toBe(false);
+  });
+  it('휴대폰 복사로 섞인 보이지 않는 문자·줄바꿈·바뀐 대시·따옴표를 정리', () => {
+    const messy = `"sk‑ant–api03-abc​defghij\nklmnop qrstuv wxyz0123456789"`;
+    expect(normalizeApiKey(messy)).toBe(KEY);
+    expect(isValidApiKey(messy)).toBe(true);
+    expect(normalizeApiKey(`﻿${KEY}\r\n`)).toBe(KEY);
+    expect(normalizeApiKey(`Sk-ant-${KEY.slice(7)}`)).toBe(KEY);
   });
   it('화면에는 끝 4자리만', () => {
     expect(maskKey(KEY)).toBe('sk-ant-…6789');

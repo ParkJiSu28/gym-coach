@@ -32,7 +32,7 @@ export async function encryptKey(apiKey: string, pin: string, iter = DEFAULT_ITE
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(pin, salt, iter);
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(apiKey.trim())));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(normalizeApiKey(apiKey))));
   return { v: 1, iter, salt: b64(salt), iv: b64(iv), ct: b64(ct) };
 }
 
@@ -51,9 +51,21 @@ export function isVaultBlob(v: unknown): v is VaultBlob {
   return !!b && b.v === 1 && typeof b.iter === 'number' && typeof b.salt === 'string' && typeof b.iv === 'string' && typeof b.ct === 'string';
 }
 
+/**
+ * 휴대폰에서 복사·붙여넣기하며 섞이는 것 정리:
+ * 공백·줄바꿈·보이지 않는 문자(zero-width, BOM, NBSP), 스마트 구두점으로 바뀐 대시(‐‑‒–—−), 앞뒤 따옴표
+ */
+export function normalizeApiKey(raw: string): string {
+  return raw
+    .replace(/[‐-―−﹘﹣－]/g, '-')
+    .replace(/[\s ​-‍⁠﻿]/g, '')
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, '')
+    .replace(/^sk-ant-/i, 'sk-ant-'); // 키보드 자동 대문자(Sk-ant-) 보정
+}
+
 /** Anthropic API 키 모양 (sk-ant- 로 시작, 영숫자·-·_ 만, 충분히 김) */
 export function isValidApiKey(key: string): boolean {
-  return /^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key.trim());
+  return /^sk-ant-[A-Za-z0-9_-]{20,}$/.test(normalizeApiKey(key));
 }
 
 /** PIN: 숫자 6자리 이상, 같은 숫자 반복·연속 숫자(123456, 654321) 금지 */

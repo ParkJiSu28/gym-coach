@@ -1,5 +1,5 @@
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsNonStreaming } from '@anthropic-ai/sdk/resources/beta/messages/messages';
-import { decryptKey, encryptKey, isValidApiKey, isVaultBlob, validPin, VaultError, type VaultBlob } from './keyVault';
+import { decryptKey, encryptKey, isValidApiKey, isVaultBlob, normalizeApiKey, validPin, VaultError, type VaultBlob } from './keyVault';
 import { SAVE_ROUTINE_TOOL } from './prompts';
 
 /**
@@ -66,7 +66,7 @@ export async function storeKey(apiKey: string, pin: string): Promise<void> {
   } catch {
     throw new CoachError('이 브라우저에 저장할 수 없어요 (사생활 보호 모드인지 확인해 주세요).');
   }
-  sessionKey = apiKey.trim();
+  sessionKey = normalizeApiKey(apiKey);
   emit();
 }
 
