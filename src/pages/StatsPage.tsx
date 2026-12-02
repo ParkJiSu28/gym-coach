@@ -125,12 +125,12 @@ export function StatsPage() {
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={series} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
-                <CartesianGrid stroke="#e2e8f0" />
-                <XAxis dataKey="date" stroke="#64748b" fontSize={11} />
-                <YAxis stroke="#64748b" fontSize={11} domain={['dataMin - 5', 'dataMax + 5']} />
-                <Tooltip contentStyle={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 8 }} />
-                <Line type="monotone" dataKey="e1rm" name="추정 1RM" stroke="#059669" strokeWidth={2} dot={{ r: 3 }} />
-                <Line type="monotone" dataKey="top" name="최고 무게" stroke="#0284c7" strokeWidth={1.5} strokeDasharray="4 3" dot={false} />
+                <CartesianGrid stroke="#232327" />
+                <XAxis dataKey="date" stroke="#8a8a93" fontSize={11} />
+                <YAxis stroke="#8a8a93" fontSize={11} domain={['dataMin - 5', 'dataMax + 5']} />
+                <Tooltip contentStyle={{ background: "#131316", border: "1px solid #2e2e33", borderRadius: 8 }} />
+                <Line type="monotone" dataKey="e1rm" name="추정 1RM" stroke="#c6ff3d" strokeWidth={2} dot={{ r: 3 }} />
+                <Line type="monotone" dataKey="top" name="최고 무게" stroke="#7dd3fc" strokeWidth={1.5} strokeDasharray="4 3" dot={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>

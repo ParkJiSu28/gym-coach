@@ -3,21 +3,23 @@ import { useOpenSession } from './data/hooks';
 import { LogPage } from './pages/LogPage';
 import { ProgramPage } from './pages/ProgramPage';
 import { RecoveryPage } from './pages/RecoveryPage';
+import { CharacterPage } from './pages/CharacterPage';
 import { TodayPage } from './pages/TodayPage';
 import { WeekPage } from './pages/WeekPage';
 
 // 차트 라이브러리(recharts)가 커서 분석 탭은 지연 로드
 const StatsPage = lazy(() => import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })));
 
-export type Tab = 'today' | 'log' | 'recovery' | 'stats' | 'program' | 'week';
+export type Tab = 'today' | 'log' | 'char' | 'recovery' | 'stats' | 'program' | 'week';
 
-const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: 'today', label: '오늘', icon: '☀' },
-  { id: 'log', label: '기록', icon: '✎' },
-  { id: 'week', label: '주간', icon: '7' },
-  { id: 'recovery', label: '회복', icon: '♥' },
-  { id: 'stats', label: '분석', icon: '▤' },
-  { id: 'program', label: '루틴', icon: '▦' },
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'today', label: '오늘' },
+  { id: 'log', label: '기록' },
+  { id: 'char', label: '캐릭터' },
+  { id: 'week', label: '주간' },
+  { id: 'recovery', label: '회복' },
+  { id: 'stats', label: '분석' },
+  { id: 'program', label: '루틴' },
 ];
 
 function readHash(): Tab {
@@ -45,6 +47,7 @@ export default function App() {
       <main className="flex-1 px-4 pt-4 pb-28">
         {tab === 'today' && <TodayPage go={go} />}
         {tab === 'log' && <LogPage go={go} />}
+        {tab === 'char' && <CharacterPage />}
         {tab === 'week' && <WeekPage />}
         {tab === 'recovery' && <RecoveryPage />}
         {tab === 'stats' && (
@@ -55,23 +58,24 @@ export default function App() {
         {tab === 'program' && <ProgramPage />}
       </main>
       <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-800 bg-slate-950/95 backdrop-blur" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-        <ul className="mx-auto grid max-w-xl grid-cols-6">
-          {TABS.map((t) => (
-            <li key={t.id}>
-              <button
-                type="button"
-                onClick={() => go(t.id)}
-                aria-current={tab === t.id ? 'page' : undefined}
-                className={`relative flex w-full flex-col items-center gap-0.5 py-2.5 text-xs ${tab === t.id ? 'text-emerald-300' : 'text-slate-400'}`}
-              >
-                <span className="text-lg leading-none" aria-hidden>
-                  {t.icon}
-                </span>
-                {t.label}
-                {t.id === 'log' && open && <span className="absolute top-1.5 right-1/4 h-2 w-2 rounded-full bg-emerald-400" aria-label="진행 중인 운동" />}
-              </button>
-            </li>
-          ))}
+        <ul className="mx-auto grid max-w-xl grid-cols-7">
+          {TABS.map((t) => {
+            const on = tab === t.id;
+            return (
+              <li key={t.id}>
+                <button
+                  type="button"
+                  onClick={() => go(t.id)}
+                  aria-current={on ? 'page' : undefined}
+                  className={`relative flex min-h-[56px] w-full flex-col items-center justify-center gap-1.5 text-[12px] font-bold ${on ? 'text-slate-100' : 'text-slate-500'}`}
+                >
+                  {t.label}
+                  <span className={`h-[5px] w-[5px] rounded-full ${on ? 'bg-emerald-300' : 'bg-transparent'}`} aria-hidden />
+                  {t.id === 'log' && open && <span className="absolute top-2 right-[18%] h-2 w-2 rounded-full bg-amber-400" aria-label="진행 중인 운동" />}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       </nav>
     </div>

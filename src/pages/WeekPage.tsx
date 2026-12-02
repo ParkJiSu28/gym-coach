@@ -23,7 +23,10 @@ export function WeekPage() {
   return (
     <div className="space-y-4">
       <header>
-        <h1 className="text-2xl font-bold">이번 주</h1>
+        <p className="font-num text-[13px] font-medium tracking-[3px] text-emerald-300">THIS WEEK</p>
+        <h1 className="font-display text-4xl leading-tight">
+          {w.totals.sessions}번 출석, {w.totals.sets}세트
+        </h1>
         <p className="text-sm text-slate-400">최근 7일 ({longDate(now - 6 * 86_400_000)} ~ 오늘)</p>
       </header>
 
@@ -35,7 +38,7 @@ export function WeekPage() {
           ['볼륨', `${(w.totals.tonnage / 1000).toFixed(1)}t`],
         ].map(([k, v]) => (
           <div key={k} className="rounded-xl border border-slate-800 bg-slate-900/70 py-2">
-            <p className="text-lg font-bold tabular-nums">{v}</p>
+            <p className="font-num text-xl font-bold tabular-nums">{v}</p>
             <p className="text-xs text-slate-400">{k}</p>
           </div>
         ))}
@@ -90,23 +93,27 @@ export function WeekPage() {
             {shown.map((m) => {
               const v = Math.round(w.muscles[m] * 10) / 10;
               const l = VOLUME_LANDMARKS[m];
+              const max = Math.max(l.mrv, v) * 1.1;
+              const pct = (n: number) => `${Math.min(100, (n / max) * 100)}%`;
+              const st = volumeStatus(m, v);
               return (
                 <li key={m} className="text-sm">
                   <div className="flex justify-between tabular-nums">
-                    <span>{MUSCLE_LABEL[m]}</span>
-                    <span className="text-slate-400">
-                      {v}세트 <span className="text-xs text-slate-500">(권장 {l.mev}~{l.mrv})</span>
+                    <span className="font-bold">{MUSCLE_LABEL[m]}</span>
+                    <span className={st === 'optimal' ? 'text-slate-100' : 'text-amber-300'}>
+                      <span className="font-num font-semibold">{v}</span>세트 <span className="text-xs text-slate-500">(최적 {l.mavLow}~{l.mavHigh})</span>
                     </span>
                   </div>
-                  <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
-                    <div className={`h-full ${TONE[volumeStatus(m, v)]}`} style={{ width: `${Math.min(100, (v / l.mrv) * 100)}%` }} />
+                  <div className="relative mt-1 h-3.5 rounded-full bg-[#1e1e22]">
+                    <div className="absolute inset-y-0 border-x border-dashed border-slate-600 bg-[#2e2e33]" style={{ left: pct(l.mavLow), width: `calc(${pct(l.mavHigh)} - ${pct(l.mavLow)})` }} aria-hidden />
+                    <div className={`absolute top-[3px] left-0 h-2 rounded ${TONE[st]}`} style={{ width: pct(v) }} />
                   </div>
                 </li>
               );
             })}
           </ul>
         )}
-        <p className="mt-2 text-xs text-slate-500">직접 쓰는 근육 1세트, 보조 근육 0.5세트로 셉니다. 초록 = 적정, 노랑 = 조금 적거나 많음, 빨강 = 부족/과다.</p>
+        <p className="mt-2 text-xs text-slate-500">회색 띠 = 최적 범위. 막대가 띠 안에 들어가면 라임, 모자라거나 넘치면 주황·빨강. 직접 쓰는 근육 1세트, 보조 근육 0.5세트로 셉니다.</p>
       </Card>
     </div>
   );

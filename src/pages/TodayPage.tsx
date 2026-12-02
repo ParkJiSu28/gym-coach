@@ -55,8 +55,8 @@ export function TodayPage({ go }: { go: (t: Tab) => void }) {
   return (
     <div className="space-y-4">
       <header>
-        <p className="text-sm text-slate-400">{fmtDate(now)}</p>
-        <h1 className="text-2xl font-bold">오늘의 계획</h1>
+        <p className="text-[13px] font-medium text-slate-400">{fmtDate(now)}</p>
+        <h1 className="text-xl font-black tracking-tight">오늘도 쇠질 가자</h1>
         {ctx.meso && (
           <div className="mt-2 flex flex-wrap gap-2">
             {ctx.meso.isDeload ? (
@@ -92,17 +92,6 @@ export function TodayPage({ go }: { go: (t: Tab) => void }) {
       )}
 
 
-      {!checkedInToday && (
-        <Card title="컨디션 체크인" right={<Button variant="subtle" onClick={() => setCheckinOpen(!checkinOpen)}>{checkinOpen ? '닫기' : '체크인'}</Button>}>
-          <p className="text-sm text-slate-400">수면·근육통·의욕·스트레스를 기록하면 오늘 세트 수를 컨디션에 맞게 조절합니다.</p>
-          {checkinOpen && (
-            <div className="mt-3">
-              <CheckinForm onSaved={() => setCheckinOpen(false)} />
-            </div>
-          )}
-        </Card>
-      )}
-
       {program === null && (
         <Card title="루틴이 없습니다">
           <Empty>주당 운동 가능 일수와 시간을 입력하면 근거 기반 루틴을 만들어 드립니다.</Empty>
@@ -131,64 +120,103 @@ export function TodayPage({ go }: { go: (t: Tab) => void }) {
       )}
 
       {program && program.days.length > 1 && (
-        <Card title="오늘 할 루틴">
-          <div role="group" aria-label="오늘 할 루틴" className="grid grid-cols-2 gap-2">
-            {program.days.map((d) => {
-              const on = d.id === day?.id;
-              return (
-                <button
-                  key={d.id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setPickedId(d.id)}
-                  className={`rounded-xl border px-3 py-2 text-left text-sm ${on ? 'border-emerald-500 bg-emerald-950 text-emerald-300' : 'border-slate-700 bg-slate-950 text-slate-300'}`}
-                >
-                  <span className="block font-semibold">{d.name}</span>
-                  <span className="text-xs text-slate-500">
-                    {d.exercises.length}종목 · 약 {dayDurationMin(d)}분{d.id === autoDay?.id ? ' · 추천 순서' : ''}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </Card>
+        <div role="group" aria-label="오늘 할 루틴 고르기" className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
+          {program.days.map((d) => {
+            const on = d.id === day?.id;
+            return (
+              <button
+                key={d.id}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setPickedId(d.id)}
+                className={`min-h-[44px] shrink-0 rounded-full border px-4 text-sm font-bold whitespace-nowrap ${on ? 'border-emerald-300 bg-emerald-950 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-300'}`}
+              >
+                {d.name}
+                {d.id === autoDay?.id && <span className="ml-1 text-[11px] font-medium text-slate-400">추천</span>}
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {program && day && (
-        <Card
-          title={
-            <span>
-              {picked ? `선택: ${day.name}` : restDay ? `오늘은 휴식일 · 다음: ${nextUp ? WEEKDAY_LABEL[new Date(nextUp.date).getDay()] + ' ' : ''}${day.name}` : scheduled ? `오늘: ${day.name}` : `다음 세션: ${day.name}`}{' '}
-              <span className="text-sm font-normal text-slate-400">· 약 {dayDurationMin(day)}분</span>
-            </span>
-          }
-        >
-          <ul className="space-y-3">
-            {plan.map((p) => {
-              const s = p.suggestion;
-              return (
-                <li key={p.exercise.id} className="rounded-xl bg-slate-950/50 p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-semibold">{p.exercise.name}</p>
-                      <p className="text-sm text-slate-300 tabular-nums">
-                        {s.weight === null ? '무게 찾기' : `${s.weight}kg`} × {s.repsTarget}회 × {s.sets}세트 · RIR {s.rir}
-                        <span className="text-slate-500"> · 휴식 {Math.round((s.restSec / 60) * 10) / 10}분</span>
-                      </p>
+        <>
+          <section className="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-900 p-5">
+            <div className="pointer-events-none absolute -top-10 -right-10 h-44 w-44 rounded-full border-[28px] border-emerald-300/10" aria-hidden />
+            <p className="font-num text-[13px] font-medium tracking-[3px] text-emerald-300">
+              {picked ? 'PICKED' : restDay ? `REST DAY · NEXT ${nextUp ? WEEKDAY_LABEL[new Date(nextUp.date).getDay()] : ''}` : scheduled ? 'TODAY' : 'NEXT'}
+            </p>
+            <h2 className="font-display mt-2 text-[44px] leading-none break-keep">{day.name}</h2>
+            <dl className="mt-4 flex gap-5">
+              {[
+                ['종목', plan.length, false],
+                ['세트', plan.reduce((a, p) => a + p.suggestion.sets, 0), false],
+                ['예상', `${dayDurationMin(day)}분`, false],
+                ['증량 예정', plan.filter((p) => p.suggestion.action === 'increase_load').length, true],
+              ].map(([k, v, hi]) => (
+                <div key={String(k)} className="flex flex-col-reverse">
+                  <dt className="text-xs text-slate-400">{k}</dt>
+                  <dd className={`font-num text-[26px] font-bold leading-tight ${hi ? 'text-emerald-300' : ''}`}>{v}</dd>
+                </div>
+              ))}
+            </dl>
+            {!open && (
+              <button type="button" onClick={startDay} className="mt-4 flex h-[58px] w-full items-center justify-center gap-2.5 rounded-2xl bg-emerald-300 text-[19px] font-black text-slate-950 active:bg-emerald-600">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                  <path d="M7 4.5v15l13-7.5z" />
+                </svg>
+                {restDay ? '그래도 오늘 운동하기' : '운동 시작'}
+              </button>
+            )}
+          </section>
+
+          <section>
+            <div className="mb-2 flex items-baseline justify-between">
+              <h2 className="text-[17px] font-black">오늘 깰 목표</h2>
+              <span className="text-xs text-slate-400">지난 기록 기준 자동 계산</span>
+            </div>
+            <ul className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
+              {plan.map((p, i) => {
+                const s = p.suggestion;
+                const badge =
+                  s.action === 'increase_load'
+                    ? 'bg-emerald-300 text-slate-950'
+                    : s.action === 'add_reps'
+                      ? 'border-[1.5px] border-emerald-300 text-emerald-300'
+                      : s.action === 'decrease_load' || s.action === 'deload'
+                        ? 'border-[1.5px] border-amber-400 text-amber-300'
+                        : 'bg-slate-800 text-slate-300';
+                return (
+                  <li key={p.exercise.id} className="border-t border-[#1e1e22] px-4 py-3 first:border-t-0">
+                    <div className="flex items-center gap-3">
+                      <span className="font-num w-3.5 text-[13px] text-slate-500">{i + 1}</span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[15px] font-bold">{p.exercise.name}</p>
+                        <p className="text-xs text-slate-400 tabular-nums">
+                          {s.sets}세트 · RIR {s.rir} · 휴식 {Math.round((s.restSec / 60) * 10) / 10}분
+                        </p>
+                      </div>
+                      <span className="font-num text-[22px] font-bold tracking-tight tabular-nums">
+                        {s.weight === null ? `${s.repsTarget}회` : `${s.weight}×${s.repsTarget}`}
+                      </span>
+                      <span className={`min-w-[46px] rounded-lg px-2 py-1 text-center text-xs font-black ${badge}`}>{s.weight === null ? '측정' : ACTION_LABEL[s.action].replace('반복 수 ', '')}</span>
                     </div>
-                    <Badge tone={s.action === 'increase_load' ? 'emerald' : s.action === 'decrease_load' || s.action === 'deload' ? 'amber' : 'slate'}>
-                      {ACTION_LABEL[s.action]}
-                    </Badge>
-                  </div>
-                  <WhyCard reasons={p.reasons} />
-                </li>
-              );
-            })}
-          </ul>
-          {!open && (
-            <Button className="mt-4 w-full py-3 text-base" onClick={startDay}>
-              {restDay ? `그래도 오늘 운동하기 · ${day.name} 시작` : `${day.name} 시작`}
-            </Button>
+                    <WhyCard reasons={p.reasons} />
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        </>
+      )}
+
+      {!checkedInToday && (
+        <Card title="컨디션 체크인" right={<Button variant="subtle" onClick={() => setCheckinOpen(!checkinOpen)}>{checkinOpen ? '닫기' : '체크인'}</Button>}>
+          <p className="text-sm text-slate-400">수면·근육통·의욕·스트레스를 기록하면 오늘 세트 수를 컨디션에 맞게 조절합니다.</p>
+          {checkinOpen && (
+            <div className="mt-3">
+              <CheckinForm onSaved={() => setCheckinOpen(false)} />
+            </div>
           )}
         </Card>
       )}
