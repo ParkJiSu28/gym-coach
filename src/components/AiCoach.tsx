@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { askText, coachErrorMessage, makeCreate } from '../ai/coach';
-import { COACH_PERSONA, sessionAnalysisInput, weeklyAnalysisInput, type CoachData } from '../ai/prompts';
+import { COACH_PERSONA, weeklyAnalysisInput, type CoachData } from '../ai/prompts';
 import { db, saveAiNote } from '../data/db';
 import { useAiNotes, useAllSets, useNotes, usePrograms, useSessions } from '../data/hooks';
 import { longDate, routineKey } from '../engine/recordExport';
@@ -20,74 +20,6 @@ export function useCoachData(): Omit<CoachData, 'now'> {
 export async function loadCoachData(): Promise<CoachData> {
   const [sessions, sets, programs, notes] = await Promise.all([db.sessions.toArray(), db.sets.toArray(), db.programs.toArray(), db.notes.toArray()]);
   return { sessions, sets, programs, notes, now: Date.now() };
-}
-
-/** 같은 세션을 두 번 자동 요청하지 않도록 (화면 전환·재렌더 대비) */
-const autoRequested = new Set<number>();
-
-/** 운동 종료 후 오늘 운동 분석 (키가 있으면 자동으로 한 번 요청) */
-export function SessionAnalysis({ sessionId }: { sessionId: number }) {
-  const key = useApiKey();
-  const data = useCoachData();
-  const notes = useAiNotes();
-  const note = notes.find((n) => n.kind === 'session' && n.sessionId === sessionId);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const ready = data.sets.some((s) => s.sessionId === sessionId);
-
-  async function run() {
-    if (!key) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      const text = await askText(makeCreate(key), COACH_PERSONA, sessionAnalysisInput(sessionId, await loadCoachData()));
-      await saveAiNote({ kind: 'session', sessionId, text });
-    } catch (e) {
-      setErr(coachErrorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!key || note || !ready || autoRequested.has(sessionId)) return;
-    // 이미 저장된 코멘트가 있는지 DB 에서 한 번 더 확인 후 요청
-    autoRequested.add(sessionId);
-    void db.aiNotes
-      .where('sessionId')
-      .equals(sessionId)
-      .count()
-      .then((c) => {
-        if (c === 0) void run();
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 세션당 한 번만
-  }, [key, note, ready, sessionId]);
-
-  if (!key) {
-    return (
-      <div className="mt-3 space-y-2">
-        <p className="text-xs text-slate-400">Claude를 연결하면 운동이 끝날 때마다 오늘 운동을 분석해 드려요.</p>
-        <ClaudeConnect />
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-3 rounded-xl border border-sky-900 bg-sky-950/20 p-3">
-      <p className="mb-1 text-sm font-semibold text-sky-300">Claude 코치 분석</p>
-      {note ? <AiText text={note.text} /> : busy ? <p className="text-sm text-slate-400">오늘 운동을 분석하고 있어요… (10~30초)</p> : null}
-      {err && (
-        <p role="alert" className="text-sm text-rose-300">
-          {err}
-        </p>
-      )}
-      {!busy && (
-        <Button variant="subtle" className="mt-2 w-full" onClick={run}>
-          {note ? '다시 분석받기' : '분석받기'}
-        </Button>
-      )}
-    </div>
-  );
 }
 
 /** 분석 탭: 주간 분석 + 운동별 코멘트 모음 */
@@ -149,11 +81,9 @@ export function AiCoachCard() {
             </Button>
           </div>
 
-          <p className="mt-4 mb-1 text-sm font-semibold">운동별 코멘트</p>
-          {sessionNotes.length === 0 ? (
-            <p className="text-sm text-slate-400">운동을 끝내면 여기에 Claude 코멘트가 쌓여요.</p>
-          ) : (
-            <div className="space-y-1.5">
+          {sessionNotes.length > 0 && (
+            <div className="mt-4 space-y-1.5">
+              <p className="mb-1 text-sm font-semibold">이전 Claude 운동 코멘트</p>
               {sessionNotes.map((n) => (
                 <details key={n.id} className="rounded-xl bg-slate-950/50 px-3 py-2">
                   <summary className="cursor-pointer text-sm">{labelOf(n.sessionId)}</summary>
