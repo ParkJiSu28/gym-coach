@@ -180,6 +180,27 @@ describe('progression: suggestNext', () => {
     expect(s.repsTarget).toBe(8);
   });
 
+  it('상한까지 안 가도, 하한+2회 이상이고 한 단계 올린 무게로도 범위 안이면 증량 (바벨 2.5kg)', () => {
+    const s = suggestNext({ ...base, history: hist([[100, 8, 2], [100, 8, 2], [100, 8, 2]]) });
+    expect(s.action).toBe('increase_load');
+    expect(s.weight).toBe(102.5);
+    expect(s.repsTarget).toBe(7);
+  });
+
+  it('직접 잰 RIR 이 목표보다 여유 있으면 그 여유까지 반영해 증량', () => {
+    const s = suggestNext({ ...base, history: hist([[100, 7, 4], [100, 7, 4], [100, 7, 4]]) });
+    expect(s.action).toBe('increase_load');
+    expect(s.weight).toBe(102.5);
+  });
+
+  it('무게 한 단계가 큰 종목(머신 30kg에 +5kg)은 올리면 범위 아래로 떨어지므로 반복을 더 쌓음', () => {
+    const fly = getExercise('pec_deck') ?? getExercise('cable_fly')!;
+    const rows = session(9, T0, fly.id, [[30, 12, 1], [30, 12, 1], [30, 12, 1]]);
+    const s = suggestNext({ exercise: { ...fly, increment: 5 }, repMin: 10, repMax: 15, targetRir: 1, plannedSets: 3, history: [{ sessionId: 9, date: T0, sets: rows }] });
+    expect(s.action).toBe('add_reps');
+    expect(s.weight).toBe(30);
+  });
+
   it('하한 미달 → 감량', () => {
     const s = suggestNext({ ...base, history: hist([[100, 5, 0], [100, 4, 0], [100, 4, 0]]) });
     expect(s.action).toBe('decrease_load');
@@ -213,7 +234,7 @@ describe('progression: suggestNext', () => {
   it('RIR 이 추정값이면 "실패에 너무 가까움 → 유지" 규칙을 적용하지 않음', () => {
     const rows = session(9, T0, 'bench_press', [[100, 8, 0], [100, 8, 0]]).map((s) => ({ ...s, rirEstimated: true }));
     const s = suggestNext({ ...base, targetRir: 3, history: [{ sessionId: 9, date: T0, sets: rows }] });
-    expect(s.action).toBe('add_reps');
+    expect(s.action).not.toBe('hold');
   });
 
   it('맨몸(증량 단위 0)은 하한 미달이어도 무게 유지', () => {

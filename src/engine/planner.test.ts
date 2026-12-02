@@ -14,12 +14,12 @@ describe('planner', () => {
     const ctx = buildContext({ now: T0, sets: benchSession(1, T0 - 3 * DAY_MS, 8), checkins: [] });
     const p = planExercise(ctx, 'bench_press')!;
     expect(p.repMin).toBe(6);
-    expect(p.suggestion.weight).toBe(80);
+    expect(p.suggestion.weight).toBe(82.5); // 80kg×8 (하한+2) → 한 단계 증량
     expect(planExercise(ctx, 'does_not_exist')).toBeNull();
   });
 
   it('진행 중인 세션은 이력에서 제외', () => {
-    const sets = [...benchSession(1, T0 - 3 * DAY_MS, 8), ...benchSession(2, T0 - 60_000, 10)];
+    const sets = [...benchSession(1, T0 - 3 * DAY_MS, 7), ...benchSession(2, T0 - 60_000, 10)];
     const ctx = buildContext({ now: T0, sets, checkins: [], excludeSessionId: 2 });
     expect(planExercise(ctx, 'bench_press')!.suggestion.action).toBe('add_reps');
   });

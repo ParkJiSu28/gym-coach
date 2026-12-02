@@ -5,7 +5,7 @@ import { PasteImport } from '../components/PasteImport';
 import { TransferCard } from '../components/TransferCard';
 import { RestTimer } from '../components/RestTimer';
 import { Badge, Button, Card, Empty, Stepper, WhyCard, fmtDuration } from '../components/ui';
-import { addSessionExercise, cancelSession, changeSessionDay, createCustomExercise, db, deleteSession, removeSessionExercise, finishSession, logSet, saveExerciseNote, setSessionOrder, setSessionRest, setSessionSets, setSessionSuperset, startSession, swapExercise, updateSet } from '../data/db';
+import { addSessionExercise, cancelSession, changeSessionDay, createCustomExercise, db, deleteSession, removeSessionExercise, finishSession, logSet, saveExerciseNote, setSessionOrder, setSessionRest, setSessionSets, setSessionSuperset, startSession, swapAddedExercise, swapExercise, forgetSwap, updateSet } from '../data/db';
 import { useActiveProgram, useAllSets, useCheckins, useNotes, useNow, useOpenSession, useSessions } from '../data/hooks';
 import { effectiveSuperset, pairSuperset, supersetPartner, unpairSuperset, workingCount } from '../engine/workoutExtras';
 import { allExercises, getExercise } from '../domain/exercises';
@@ -308,11 +308,10 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
       await swapExercise(open.id, slot.plannedId, to);
       if (alsoRoutine && program?.id && day) {
         await db.programs.update(program.id, { days: replaceInProgram(program, day.id, slot.plannedId, to).days });
-        await swapExercise(open.id, slot.plannedId, slot.plannedId); // 루틴 자체가 바뀌었으므로 세션 교체 내역은 불필요
+        await forgetSwap(open.id, slot.plannedId); // 루틴 자체가 바뀌었으므로 세션 교체 내역은 불필요
       }
     } else {
-      const s = await db.sessions.get(open.id);
-      await db.sessions.update(open.id, { added: [...(s?.added ?? []).filter((x) => x !== slot.id && x !== to), to] });
+      await swapAddedExercise(open.id, slot.id, to);
     }
     setSwapping(null);
   }

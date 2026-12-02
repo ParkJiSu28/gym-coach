@@ -256,6 +256,36 @@ export function suggestNext(input: SuggestInput): Suggestion {
     };
   }
 
+  // 상한까지 기다리지 않는 증량: 모든 세트가 하한+2회 이상(직접 잰 RIR 여유 포함)이고,
+  // 한 단계 올린 무게에서도 목표 RIR 로 하한 이상 할 수 있다고 추정되면 올린다.
+  // (NSCA 2-for-2 규칙과 같은 취지 · Plotkin 2022: 무게·반복 어느 쪽으로 늘려도 근비대는 비슷)
+  if (inc > 0) {
+    const effReps = (s: SetLog) => s.reps + (s.rirEstimated ? 0 : Math.max(0, s.rir - rir));
+    const minEff = Math.min(...topSets.map(effReps));
+    const e1Weak = Math.min(...topSets.map((s) => estimate1RM(topWeight, s.reps, s.rirEstimated ? rir : s.rir)));
+    const next = topWeight + inc;
+    const repsAtNext = Math.floor(30 * (e1Weak / next - 1) - rir + 1e-9);
+    if (minEff >= repMin + 2 && repsAtNext >= repMin) {
+      const repsTarget = Math.min(repMax, repsAtNext);
+      return {
+        action: 'increase_load',
+        weight: next,
+        repsTarget,
+        rir,
+        sets: plannedSets,
+        restSec,
+        performanceDrop,
+        reasons: [
+          ...reasons,
+          {
+            text: `${topWeight}kg 로 모든 세트 ${minRepsTop}회 이상${minEff > minRepsTop ? ' (남은 여유 포함)' : ''} → ${next}kg 에서도 ${repsTarget}회(하한 ${repMin}회 이상) 가능해 지금 증량합니다. 반복만 상한까지 늘리기보다 범위 안에서 무게를 올려 갑니다.`,
+            citations: ['plotkin2022', 'schoenfeld2017load'],
+          },
+        ],
+      };
+    }
+  }
+
   const repsTarget = Math.min(repMax, minRepsTop + 1);
   return {
     action: 'add_reps',

@@ -5,6 +5,8 @@ import {
   addManualEntry,
   deleteExerciseSets,
   swapExercise,
+  forgetSwap,
+  swapAddedExercise,
   updateSet,
   BackupError,
   deleteSession,
@@ -164,6 +166,36 @@ describe('db', () => {
       await swapExercise(sid, 'bench_press', 'smith_bench', database);
       await swapExercise(sid, 'bench_press', 'bench_press', database);
       expect((await database.sessions.get(sid))!.swaps).toEqual({});
+    });
+
+    it('순서를 바꿔 둔 세션에서 교체해도 그 자리 그대로 (맨 끝으로 가지 않음)', async () => {
+      const sid = await startSession({}, database);
+      await database.sessions.update(sid, { order: ['squat', 'bench_press', 'lat_pulldown'] });
+      await swapExercise(sid, 'bench_press', 'smith_bench', database);
+      expect((await database.sessions.get(sid))!.order).toEqual(['squat', 'smith_bench', 'lat_pulldown']);
+      await swapExercise(sid, 'bench_press', 'db_bench', database);
+      expect((await database.sessions.get(sid))!.order).toEqual(['squat', 'db_bench', 'lat_pulldown']);
+      await swapExercise(sid, 'bench_press', 'bench_press', database);
+      expect((await database.sessions.get(sid))!.order).toEqual(['squat', 'bench_press', 'lat_pulldown']);
+    });
+
+    it('루틴에 반영하고 교체 내역만 지울 때는 순서를 건드리지 않음', async () => {
+      const sid = await startSession({}, database);
+      await database.sessions.update(sid, { order: ['squat', 'bench_press'] });
+      await swapExercise(sid, 'bench_press', 'db_bench', database);
+      await forgetSwap(sid, 'bench_press', database);
+      const s = (await database.sessions.get(sid))!;
+      expect(s.swaps).toEqual({});
+      expect(s.order).toEqual(['squat', 'db_bench']);
+    });
+
+    it('운동 중 추가한 종목을 교체해도 같은 자리', async () => {
+      const sid = await startSession({}, database);
+      await database.sessions.update(sid, { added: ['curl', 'cable_fly', 'dip'], order: ['squat', 'curl', 'cable_fly', 'dip'] });
+      await swapAddedExercise(sid, 'cable_fly', 'pec_deck', database);
+      const s = (await database.sessions.get(sid))!;
+      expect(s.added).toEqual(['curl', 'pec_deck', 'dip']);
+      expect(s.order).toEqual(['squat', 'curl', 'pec_deck', 'dip']);
     });
   });
 

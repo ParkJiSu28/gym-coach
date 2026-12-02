@@ -254,9 +254,39 @@ export async function swapExercise(sessionId: number, from: string, to: string, 
   const s = await database.sessions.get(sessionId);
   if (!s) throw new Error('세션을 찾을 수 없습니다.');
   const swaps = { ...(s.swaps ?? {}) };
+  const shown = swaps[from] ?? from;
   if (from === to) delete swaps[from];
   else swaps[from] = to;
+  // 순서를 바꿔 둔 세션이면 그 자리의 id 도 새 종목으로 (안 그러면 모르는 종목으로 보고 맨 끝에 붙음)
+  await database.sessions.update(sessionId, { swaps, ...(s.order ? { order: renameIn(s.order, shown, to) } : {}) });
+}
+
+/** 루틴 자체를 바꿨을 때 세션 교체 내역만 지운다 (순서는 이미 새 종목 기준이라 그대로) */
+export async function forgetSwap(sessionId: number, from: string, database: GymDB = db): Promise<void> {
+  const s = await database.sessions.get(sessionId);
+  if (!s?.swaps || !(from in s.swaps)) return;
+  const swaps = { ...s.swaps };
+  delete swaps[from];
   await database.sessions.update(sessionId, { swaps });
+}
+
+/** 운동 중 추가한 종목을 다른 종목으로: 추가 목록·순서에서 같은 자리를 바꾼다 */
+export async function swapAddedExercise(sessionId: number, from: string, to: string, database: GymDB = db): Promise<void> {
+  const s = await database.sessions.get(sessionId);
+  if (!s) throw new Error('세션을 찾을 수 없습니다.');
+  const added = s.added ?? [];
+  await database.sessions.update(sessionId, {
+    added: added.includes(from) ? renameIn(added, from, to) : [...added.filter((x) => x !== to), to],
+    ...(s.order ? { order: renameIn(s.order, from, to) } : {}),
+  });
+}
+
+/** 목록에서 a 를 b 로 바꾸되 같은 자리 유지, b 가 이미 있으면 중복 제거 */
+function renameIn(list: string[], a: string, b: string): string[] {
+  if (a === b || !list.includes(a)) return list;
+  const out = list.filter((x) => x !== b);
+  out.splice(out.indexOf(a), 1, b);
+  return out;
 }
 
 // ─────────────────────────────── 프로그램

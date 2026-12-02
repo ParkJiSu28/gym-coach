@@ -42,7 +42,7 @@ export function replaceInProgram(program: Program, dayId: string, from: string, 
       return {
         ...d,
         exercises: d.exercises.map((pe) =>
-          pe.exerciseId === from ? { exerciseId: to, sets: pe.sets, repMin, repMax, restSec: recommendedRest(target) } : pe,
+          pe.exerciseId === from ? { ...pe, exerciseId: to, repMin, repMax, restSec: recommendedRest(target) } : pe,
         ),
       };
     }),
