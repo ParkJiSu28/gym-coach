@@ -4,7 +4,7 @@ import { deloadAdvice, type DeloadAdvice } from './analysis';
 import { muscleRecovery, readinessScore } from './fatigue';
 import {
   adjustSets,
-  exerciseHistory,
+  trainingHistory,
   mesoPosition,
   recommendedRest,
   suggestNext,
@@ -74,7 +74,7 @@ export function planExercise(ctx: PlanContext, exerciseId: string, pe?: ProgramE
   const planned = pe?.sets ?? 3;
   const rir = ctx.meso ? targetRir(ctx.meso, exercise.compound) : 2;
 
-  const history = exerciseHistory(ctx.sets, exerciseId);
+  const history = trainingHistory(ctx.sets, exerciseId, ctx.program);
   const raw = ctx.deload
     ? { sets: planned, reasons: [] as Reason[] }
     : adjustSets({

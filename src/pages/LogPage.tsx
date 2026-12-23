@@ -517,7 +517,7 @@ function ExerciseLogCard({
 }) {
   const s = plan.suggestion;
   const inc = plan.exercise.increment || 1;
-  const initWeight = done.at(-1)?.weight ?? s.weight ?? lastTime?.at(-1)?.weight ?? 20;
+  const initWeight = done.at(-1)?.weight ?? s.weight ?? lastTime?.at(-1)?.weight ?? (plan.exercise.equipment === 'bodyweight' ? 0 : 20);
   const initReps = done.at(-1)?.reps ?? s.repsTarget;
   const [weight, setWeightRaw] = useState(initWeight);
   const [reps, setRepsRaw] = useState(initReps);
@@ -526,6 +526,7 @@ function ExerciseLogCard({
   const [drop, setDrop] = useState(false);
   const [noteDraft, setNoteDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const working = done.filter((d) => !d.warmup && !d.drop);
   const complete = working.length >= s.sets;
@@ -550,6 +551,9 @@ function ExerciseLogCard({
       setWarmup(false);
       setDrop(false);
       setMore(false);
+      setAddError(null);
+    } catch (e) {
+      setAddError(e instanceof Error ? e.message : '세트를 저장하지 못했습니다.');
     } finally {
       setBusy(false);
     }
@@ -686,6 +690,7 @@ function ExerciseLogCard({
       )}
       {showInputs && (
         <>
+      {addError && <p className="mt-2 rounded-lg bg-rose-950/60 px-3 py-2 text-sm text-rose-200">{addError}</p>}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Stepper label="무게" suffix="kg" value={weight} onChange={setWeight} step={inc} />
         <Stepper label="반복" suffix="회" value={reps} onChange={setReps} step={1} />

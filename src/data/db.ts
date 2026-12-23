@@ -11,6 +11,7 @@ import {
   validateSetValues,
   type ManualEntry,
 } from '../engine/records';
+import { validateBackup, withRecoveredSessions, type Backup } from './backup';
 
 export class GymDB extends Dexie {
   sessions!: Table<WorkoutSession, number>;
@@ -56,30 +57,40 @@ export async function startSession(
 }
 
 export async function finishSession(id: number, database: GymDB = db): Promise<void> {
-  const count = await database.sets.where('sessionId').equals(id).count();
-  if (count === 0) {
-    await database.sessions.delete(id);
-    return;
-  }
-  await database.sessions.update(id, { endedAt: Date.now() });
+  await database.transaction('rw', database.sessions, database.sets, database.aiNotes, async () => {
+    const count = await database.sets.where('sessionId').equals(id).count();
+    if (count === 0) await dropSession(id, database);
+    else await database.sessions.update(id, { endedAt: Date.now() });
+  });
 }
 
+/** 세션과 그에 딸린 세트·AI 코멘트를 함께 삭제. sessions·sets·aiNotes 쓰기 트랜잭션 안에서 부른다 */
+async function dropSession(id: number, database: GymDB): Promise<void> {
+  await database.sets.where('sessionId').equals(id).delete();
+  await database.aiNotes.where('sessionId').equals(id).delete();
+  await database.sessions.delete(id);
+}
+
+/** 진행 중인 세션에 세트 추가. 값이 잘못됐거나 세션이 없거나 이미 끝났으면 저장하지 않고 ManualRecordError */
 export async function logSet(
   input: Omit<SetLog, 'id' | 'order' | 'completedAt' | 'restSec'> & { completedAt?: number },
   database: GymDB = db,
 ): Promise<number> {
+  validateSetValues(input);
   const completedAt = input.completedAt ?? Date.now();
-  const inSession = await database.sets.where('sessionId').equals(input.sessionId).sortBy('completedAt');
-  const prev = inSession.at(-1);
-  const restSec = prev ? Math.round((completedAt - prev.completedAt) / 1000) : undefined;
-  return database.sets.add({ ...input, completedAt, order: inSession.length, restSec });
+  return database.transaction('rw', database.sessions, database.sets, async () => {
+    const session = await database.sessions.get(input.sessionId);
+    if (!session) throw new ManualRecordError('세션을 찾을 수 없습니다.');
+    if (session.endedAt !== undefined) throw new ManualRecordError('이미 종료된 운동에는 세트를 추가할 수 없습니다.');
+    const inSession = await database.sets.where('sessionId').equals(input.sessionId).sortBy('completedAt');
+    const prev = inSession.at(-1);
+    const restSec = prev ? Math.round((completedAt - prev.completedAt) / 1000) : undefined;
+    return database.sets.add({ ...input, completedAt, order: inSession.length, restSec });
+  });
 }
 
 export async function deleteSession(id: number, database: GymDB = db): Promise<void> {
-  await database.transaction('rw', database.sessions, database.sets, async () => {
-    await database.sets.where('sessionId').equals(id).delete();
-    await database.sessions.delete(id);
-  });
+  await database.transaction('rw', database.sessions, database.sets, database.aiNotes, () => dropSession(id, database));
 }
 
 export async function setSessionOrder(id: number, order: string[], database: GymDB = db): Promise<void> {
@@ -94,9 +105,9 @@ export async function setSessionRest(id: number, exerciseId: string, restSec: nu
 
 /** 잘못 시작한 운동 취소: 기록한 세트가 없을 때만 (기록 보호) */
 export async function cancelSession(id: number, database: GymDB = db): Promise<void> {
-  await database.transaction('rw', database.sessions, database.sets, async () => {
+  await database.transaction('rw', database.sessions, database.sets, database.aiNotes, async () => {
     if ((await database.sets.where('sessionId').equals(id).count()) > 0) throw new Error('이미 기록한 세트가 있어 취소할 수 없습니다.');
-    await database.sessions.delete(id);
+    await dropSession(id, database);
   });
 }
 
@@ -225,9 +236,9 @@ export async function addManualEntry(entry: ManualEntry, now = Date.now(), datab
 
 /** 세션에서 한 종목의 세트를 모두 삭제. 남은 세트가 없으면 세션도 삭제 */
 export async function deleteExerciseSets(sessionId: number, exerciseId: string, database: GymDB = db): Promise<void> {
-  await database.transaction('rw', database.sessions, database.sets, async () => {
+  await database.transaction('rw', database.sessions, database.sets, database.aiNotes, async () => {
     await database.sets.where('sessionId').equals(sessionId).filter((s) => s.exerciseId === exerciseId).delete();
-    if ((await database.sets.where('sessionId').equals(sessionId).count()) === 0) await database.sessions.delete(sessionId);
+    if ((await database.sets.where('sessionId').equals(sessionId).count()) === 0) await dropSession(sessionId, database);
   });
 }
 
@@ -327,77 +338,59 @@ export async function saveActiveProgram(p: Program, database: GymDB = db): Promi
 
 // ─────────────────────────────── 백업
 
-export interface Backup {
-  version: 1;
-  exportedAt: number;
-  sessions: WorkoutSession[];
-  sets: SetLog[];
-  checkins: Checkin[];
-  programs: Program[];
-  customExercises: Exercise[];
-  /** v2 부터 (예전 백업엔 없음) */
-  notes?: ExerciseNote[];
-  aiNotes?: AiNote[];
-}
+export { BackupError, validateBackup, type Backup } from './backup';
 
+/** 모든 표를 읽기 트랜잭션 하나로 읽어, 도중에 기록이 바뀌어도 한 시점의 내용만 담는다 */
 export async function exportAll(database: GymDB = db): Promise<Backup> {
-  return {
-    version: 1,
-    exportedAt: Date.now(),
-    sessions: await database.sessions.toArray(),
-    sets: await database.sets.toArray(),
-    checkins: await database.checkins.toArray(),
-    programs: await database.programs.toArray(),
-    customExercises: await database.customExercises.toArray(),
-    notes: await database.notes.toArray(),
-    aiNotes: await database.aiNotes.toArray(),
-  };
+  return database.transaction('r', database.tables, async () => {
+    const sets = await database.sets.toArray();
+    return {
+      version: 1 as const,
+      exportedAt: Date.now(),
+      sessions: withRecoveredSessions(await database.sessions.toArray(), sets),
+      sets,
+      checkins: await database.checkins.toArray(),
+      programs: await database.programs.toArray(),
+      customExercises: await database.customExercises.toArray(),
+      notes: await database.notes.toArray(),
+      aiNotes: await database.aiNotes.toArray(),
+    };
+  });
 }
 
-export class BackupError extends Error {}
-
-function isNum(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v);
+/**
+ * 복원 후 남길 AI 코멘트.
+ * 예전 백업(aiNotes 없음)이면 지금 기기의 코멘트를 두되, 세션 코멘트는 백업에도 같은 세션(id·시작 시각)이 있을 때만.
+ * 세션이 없는 코멘트는 버린다 (예전 버전은 세션을 지워도 코멘트를 남겨, 정상 백업에도 들어 있을 수 있음).
+ */
+async function aiNotesAfterImport(b: Backup, database: GymDB): Promise<AiNote[]> {
+  const restored = new Map(b.sessions.map((s) => [s.id, s.startedAt]));
+  if (b.aiNotes) return b.aiNotes.filter((n) => n.sessionId === undefined || restored.has(n.sessionId));
+  const current = new Map((await database.sessions.toArray()).map((s) => [s.id, s.startedAt]));
+  return (await database.aiNotes.toArray()).filter(
+    (n) => n.sessionId === undefined || (restored.has(n.sessionId) && restored.get(n.sessionId) === current.get(n.sessionId)),
+  );
 }
 
-export function validateBackup(raw: unknown): Backup {
-  if (!raw || typeof raw !== 'object') throw new BackupError('백업 파일 형식이 아닙니다.');
-  const b = raw as Partial<Backup>;
-  if (b.version !== 1) throw new BackupError(`지원하지 않는 백업 버전: ${String(b.version)}`);
-  for (const k of ['sessions', 'sets', 'checkins', 'programs', 'customExercises'] as const) {
-    if (!Array.isArray(b[k])) throw new BackupError(`'${k}' 항목이 없거나 배열이 아닙니다.`);
-  }
-  for (const s of b.sets!) {
-    if (!isNum(s.sessionId) || typeof s.exerciseId !== 'string' || !isNum(s.weight) || !isNum(s.reps) || !isNum(s.rir) || !isNum(s.completedAt)) {
-      throw new BackupError('세트 기록 중 잘못된 항목이 있습니다.');
-    }
-  }
-  for (const s of b.sessions!) {
-    if (!isNum(s.id) || !isNum(s.startedAt)) throw new BackupError('세션 기록 중 잘못된 항목이 있습니다.');
-  }
-  return b as Backup;
-}
-
-/** 기존 데이터를 모두 지우고 백업으로 교체 */
+/** 기존 데이터를 모두 지우고 백업으로 교체. 백업이 잘못됐으면 기존 데이터를 건드리기 전에 BackupError */
 export async function importAll(raw: unknown, database: GymDB = db): Promise<void> {
   const b = validateBackup(raw);
   const tables = [database.sessions, database.sets, database.checkins, database.programs, database.customExercises];
   await database.transaction('rw', [...tables, database.notes, database.aiNotes], async () => {
+    const aiNotes = await aiNotesAfterImport(b, database); // 지금 세션과 비교하므로 지우기 전에
     await Promise.all(tables.map((t) => t.clear()));
     await database.sessions.bulkAdd(b.sessions);
     await database.sets.bulkAdd(b.sets);
     await database.checkins.bulkAdd(b.checkins);
     await database.programs.bulkAdd(b.programs);
     await database.customExercises.bulkAdd(b.customExercises);
-    // 예전 백업엔 메모·코멘트가 없음 → 그때는 지금 기기의 메모·코멘트를 그대로 둔다
-    if (Array.isArray(b.notes)) {
+    // 예전 백업엔 메모가 없음 → 그때는 지금 기기의 메모를 그대로 둔다
+    if (b.notes) {
       await database.notes.clear();
       await database.notes.bulkAdd(b.notes);
     }
-    if (Array.isArray(b.aiNotes)) {
-      await database.aiNotes.clear();
-      await database.aiNotes.bulkAdd(b.aiNotes);
-    }
+    await database.aiNotes.clear();
+    await database.aiNotes.bulkAdd(aiNotes);
   });
   registerCustomExercises(b.customExercises);
 }

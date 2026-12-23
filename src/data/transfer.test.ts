@@ -137,6 +137,24 @@ describe('mergeTransfer — 폰 기록에 합치기', () => {
     expect(sets.map((x) => x.restSec)).toEqual([undefined, 150]);
   });
 
+  it('드랍세트·워밍업·RIR 추정 표시가 왕복해도 서로 섞이지 않고 보존', async () => {
+    const sid = await startSession({}, pc);
+    const base = { sessionId: sid, exerciseId: 'bench_press', reps: 10, rir: 2 };
+    await logSet({ ...base, weight: 30, warmup: true, completedAt: NOW - 900_000 }, pc);
+    await logSet({ ...base, weight: 60, completedAt: NOW - 600_000 }, pc);
+    await logSet({ ...base, weight: 40, drop: true, completedAt: NOW - 590_000 }, pc);
+    await logSet({ ...base, weight: 30, drop: true, rirEstimated: true, completedAt: NOW - 580_000 }, pc);
+    await finishSession(sid, pc);
+    await mergeTransfer(await parseTransferCode((await createTransferCode({ now: NOW }, pc)).code), phone);
+    const sets = (await phone.sets.toArray()).sort((a, b) => a.order - b.order);
+    expect(sets.map((s) => [s.weight, !!s.warmup, !!s.rirEstimated, !!s.drop])).toEqual([
+      [30, true, false, false],
+      [60, false, false, false],
+      [40, false, false, true],
+      [30, false, true, true],
+    ]);
+  });
+
   it('직접 만든 종목과 컨디션 체크인도 옮겨지고 중복되지 않음', async () => {
     await pc.customExercises.add({ id: 'custom_1', name: '내 종목', equipment: 'machine', compound: false, muscles: { biceps: 1 }, increment: 2.5, custom: true });
     await addManualEntry({ date: day(10), exerciseId: 'bench_press', sets: [{ weight: 80, reps: 8 }] }, NOW, pc);
