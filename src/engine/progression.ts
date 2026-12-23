@@ -31,6 +31,12 @@ export function exerciseHistory(sets: SetLog[], exerciseId: string): ExerciseSes
     .sort((a, b) => a.date - b.date);
 }
 
+/** 세션 첫 작업 세트 시각으로 계획된 디로딩 주를 판별한다. */
+export function trainingHistory(sets: SetLog[], exerciseId: string, program?: Program): ExerciseSession[] {
+  const history = exerciseHistory(sets, exerciseId);
+  return program ? history.filter((session) => !mesoPosition(program, session.date).isDeload) : history;
+}
+
 export function sessionBestE1RM(session: ExerciseSession): number {
   return Math.max(0, ...session.sets.map((s) => estimate1RM(s.weight, s.reps, s.rir)));
 }
@@ -117,6 +123,23 @@ export function suggestNext(input: SuggestInput): Suggestion {
   const restSec = recommendedRest(exercise);
   const reasons: Reason[] = [];
   const last = history.at(-1);
+  const inc = exercise.increment;
+  const assisted = exercise.id.startsWith('assisted_');
+
+  function deloadSuggestion(base: number | undefined, performanceDrop = false): Suggestion {
+    const weight = base === undefined ? null : assisted
+      ? base + inc
+      : roundToIncrement(base * 0.9, inc, 'down');
+    const cue = weight === null ? '여유 있는 무게를 선택하세요' : assisted
+      ? '보조 무게를 한 단계 늘립니다' : '가능한 범위에서 무게를 낮춥니다';
+    return {
+      action: 'deload', weight, repsTarget: repMin, rir: 4,
+      sets: Math.max(1, Math.ceil(plannedSets / 2)), restSec, performanceDrop,
+      reasons: [...reasons, { text: `디로딩 주에는 세트 수를 절반으로 줄이고 4회 이상 여유를 둡니다. ${cue}.`, citations: ['bell2023'] }],
+    };
+  }
+
+  if (input.deload && !last?.sets.length) return deloadSuggestion(input.startWeight);
 
   if ((!last || last.sets.length === 0) && input.startWeight !== undefined) {
     return {
@@ -149,14 +172,13 @@ export function suggestNext(input: SuggestInput): Suggestion {
     };
   }
 
-  const inc = exercise.increment;
-  const topWeight = Math.max(...last.sets.map((s) => s.weight));
+  const topWeight = (assisted ? Math.min : Math.max)(...last.sets.map((s) => s.weight));
   const topSets = last.sets.filter((s) => s.weight === topWeight);
   const minRepsTop = Math.min(...topSets.map((s) => s.reps));
   const avgRir = topSets.reduce((a, s) => a + s.rir, 0) / topSets.length;
   const e1 = sessionBestE1RM(last);
   const prev = history.at(-2);
-  const performanceDrop = prev ? e1 < sessionBestE1RM(prev) * 0.95 : false;
+  const performanceDrop = !assisted && prev ? e1 < sessionBestE1RM(prev) * 0.95 : false;
 
   if (performanceDrop) {
     reasons.push({
@@ -174,23 +196,21 @@ export function suggestNext(input: SuggestInput): Suggestion {
     });
   }
 
-  if (input.deload) {
-    return {
-      action: 'deload',
-      weight: roundToIncrement(topWeight * 0.9, inc, 'down'),
-      repsTarget: repMin,
-      rir,
-      sets: Math.max(1, Math.ceil(plannedSets / 2)),
-      restSec,
-      performanceDrop,
-      reasons: [
-        ...reasons,
-        { text: '디로딩 주: 세트 수 절반, 무게 약 10% 감소, 실패에서 4회 이상 여유(RIR 4+).', citations: ['bell2023'] },
-      ],
-    };
-  }
+  if (input.deload) return deloadSuggestion(topWeight, performanceDrop);
 
   const allTop = topSets.every((s) => s.reps >= repMax);
+
+  if (assisted && (allTop || minRepsTop < repMin)) {
+    const weight = allTop ? Math.max(0, topWeight - inc) : topWeight + inc;
+    const hold = weight === topWeight;
+    const text = hold ? '보조 없이 현재 반복을 유지하세요.'
+      : `보조 무게를 ${topWeight}kg에서 ${weight}kg으로 ${allTop ? '줄여 난도를 높입니다' : '늘려 난도를 낮춥니다'}.`;
+    return {
+      action: hold ? 'hold' : allTop ? 'decrease_load' : 'increase_load',
+      weight, repsTarget: hold ? repMax : repMin, rir, sets: plannedSets, restSec, performanceDrop,
+      reasons: [...reasons, { text, citations: ['plotkin2022'] }],
+    };
+  }
 
   if (allTop && inc > 0) {
     const fromE1 = roundToIncrement(weightForTarget(e1, repMin, rir), inc, 'down');
@@ -214,9 +234,17 @@ export function suggestNext(input: SuggestInput): Suggestion {
     };
   }
 
+  if (minRepsTop < repMin && exercise.equipment === 'bodyweight' && topWeight === 0) {
+    const repsTarget = minRepsTop + 1;
+    return {
+      action: 'hold', weight: 0, repsTarget, rir, sets: plannedSets, restSec, performanceDrop,
+      reasons: [...reasons, { text: `추가 중량 없이 세트당 ${repsTarget}회를 목표로 하세요.`, citations: ['helms2016'] }],
+    };
+  }
+
   if (minRepsTop < repMin) {
     const fromE1 = roundToIncrement(weightForTarget(e1, repMin, rir), inc, 'down');
-    const weight = inc > 0 ? Math.max(inc, Math.min(topWeight - inc, fromE1)) : topWeight;
+    const weight = inc > 0 ? Math.max(exercise.equipment === 'bodyweight' ? 0 : inc, Math.min(topWeight - inc, fromE1)) : topWeight;
     return {
       action: inc > 0 ? 'decrease_load' : 'hold',
       weight,
@@ -259,7 +287,7 @@ export function suggestNext(input: SuggestInput): Suggestion {
   // 상한까지 기다리지 않는 증량: 모든 세트가 하한+2회 이상(직접 잰 RIR 여유 포함)이고,
   // 한 단계 올린 무게에서도 목표 RIR 로 하한 이상 할 수 있다고 추정되면 올린다.
   // (NSCA 2-for-2 규칙과 같은 취지 · Plotkin 2022: 무게·반복 어느 쪽으로 늘려도 근비대는 비슷)
-  if (inc > 0) {
+  if (!assisted && inc > 0) {
     const effReps = (s: SetLog) => s.reps + (s.rirEstimated ? 0 : Math.max(0, s.rir - rir));
     const minEff = Math.min(...topSets.map(effReps));
     const e1Weak = Math.min(...topSets.map((s) => estimate1RM(topWeight, s.reps, s.rirEstimated ? rir : s.rir)));
@@ -298,7 +326,7 @@ export function suggestNext(input: SuggestInput): Suggestion {
     reasons: [
       ...reasons,
       {
-        text: `${topWeight}kg 유지, 세트당 ${repsTarget}회 목표 (지난 최저 ${minRepsTop}회 +1). 상한 ${repMax}회를 모든 세트에서 채우면 증량합니다.`,
+        text: `${topWeight}kg 유지, 세트당 ${repsTarget}회 목표 (지난 최저 ${minRepsTop}회 +1). 상한 ${repMax}회를 모든 세트에서 채우면 ${assisted ? '보조 무게를 줄입니다' : '증량합니다'}.`,
         citations: ['helms2016'],
       },
     ],
