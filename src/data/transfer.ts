@@ -10,7 +10,7 @@ import { db, loadCustomExercises, type GymDB } from './db';
  * 받는 기기: 코드 붙여넣기 → 검증 → 기존 기록에 합치기 (중복 제거)
  */
 
-/** [종목 id, 무게, 반복, RIR, 플래그(1=워밍업, 2=RIR 추정), 완료 시각, 휴식 초 | null] */
+/** [종목 id, 무게, 반복, RIR, 플래그(1=워밍업, 2=RIR 추정, 4=드랍세트), 완료 시각, 휴식 초 | null] */
 type SetTuple = [string, number, number, number, number, number, number | null];
 
 interface SessionDump {
@@ -67,7 +67,7 @@ export async function createTransferCode(
     const sets = allSets
       .filter((x) => x.sessionId === s.id)
       .sort((a, b) => a.order - b.order)
-      .map((x): SetTuple => [x.exerciseId, x.weight, x.reps, x.rir, (x.warmup ? 1 : 0) | (x.rirEstimated ? 2 : 0), x.completedAt, x.restSec ?? null]);
+      .map((x): SetTuple => [x.exerciseId, x.weight, x.reps, x.rir, (x.warmup ? 1 : 0) | (x.rirEstimated ? 2 : 0) | (x.drop ? 4 : 0), x.completedAt, x.restSec ?? null]);
     if (sets.length > 0) dumps.push({ startedAt: s.startedAt, endedAt: s.endedAt!, ...(s.manual ? { manual: true } : {}), sets });
   }
 
@@ -190,6 +190,7 @@ export async function mergeTransfer(payload: TransferPayload, database: GymDB = 
           completedAt: x[5],
           ...(x[4] & 1 ? { warmup: true } : {}),
           rirEstimated: (x[4] & 2) !== 0,
+          ...(x[4] & 4 ? { drop: true } : {}),
           ...(x[6] !== null ? { restSec: x[6] } : {}),
         }));
       await database.sets.bulkAdd(rows);
