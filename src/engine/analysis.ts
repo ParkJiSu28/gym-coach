@@ -1,6 +1,6 @@
 import type { Checkin, Program, SetLog } from '../domain/types';
 import { readinessScore, systemicLoad } from './fatigue';
-import { exerciseHistory, mesoPosition, sessionBestE1RM, type ExerciseSession, type Reason } from './progression';
+import { trainingHistory, mesoPosition, sessionBestE1RM, type ExerciseSession, type Reason } from './progression';
 import { DAY_MS } from './volume';
 
 // ─────────────────────────────── 정체 감지
@@ -60,8 +60,8 @@ export function deloadAdvice(params: {
   const exIds = [...new Set(recent.map((s) => s.exerciseId))];
   let drops = 0;
   for (const id of exIds) {
-    const h = exerciseHistory(sets, id).filter((x) => x.date <= now);
-    if (h.length < 2) continue;
+    const h = trainingHistory(sets, id, program).filter((x) => x.date <= now);
+    if (id.startsWith("assisted_") || h.length < 2) continue;
     const last = h.at(-1)!;
     const prev = h.at(-2)!;
     if (last.date > now - 10 * DAY_MS && sessionBestE1RM(last) < sessionBestE1RM(prev) * 0.95) drops += 1;
