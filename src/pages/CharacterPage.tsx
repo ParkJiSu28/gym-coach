@@ -1,30 +1,56 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAllSets, useAnalysisNow } from '../data/hooks';
-import { avatarGrowth, AVATAR_VIEWBOX, BODY_PARTS, buildAvatar, GEAR, PART_LABEL, PART_STAT, PORTRAIT_VIEWBOX, STAGES, type AvatarDrawing } from '../engine/avatar';
+import { avatarGrowth, BODY_PARTS, GEAR, PART_LABEL, PART_STAT, STAGES } from '../engine/avatar';
+import { characterImage, findOutfit, GENDERS, OUTFITS, stageImage, type Gender } from '../engine/outfits';
 
 const ACCENT = '#c6ff3d';
 const GOLD = '#e3b341';
 const LOCK = 'M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v10H5z';
 const SEEN_KEY = 'gym.characterStage';
+const GENDER_KEY = 'gym.characterGender';
+const OUTFIT_KEY = 'gym.characterOutfit';
 
-function Drawing({ art, viewBox, width, height, label, className }: { art: AvatarDrawing; viewBox: string; width: number; height: number; label: string; className?: string }) {
-  const pixel = art.runs.length > 0;
-  return (
-    <svg width={width} height={height} viewBox={viewBox} shapeRendering={pixel ? 'crispEdges' : 'geometricPrecision'} role="img" aria-label={label} className={className}>
-      {pixel
-        ? art.runs.map((q, i) => <rect key={i} x={q.x} y={q.y} width={q.w} height={q.h} fill={q.f} />)
-        : art.shapes.map((s, i) => <path key={i} d={s.d} fill={s.f} stroke={s.outline ? '#3b2418' : 'none'} strokeWidth={s.outline ? 1.2 : 0} strokeLinejoin="round" />)}
-    </svg>
-  );
-}
-
-function readSeen(): number | null {
+function readStored(key: string): string | null {
   try {
-    const v = localStorage.getItem(SEEN_KEY);
-    return v === null ? null : Number(v);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
+}
+
+function writeStored(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* 저장 못 해도 화면은 정상 */
+  }
+}
+
+function readSeen(): number | null {
+  const v = readStored(SEEN_KEY);
+  return v === null ? null : Number(v);
+}
+
+/** 하나만 고르는 버튼 줄 (성별·의상) */
+function Choice({ label, options, value, onChange }: { label: string; options: { id: string; label: string }[]; value: string; onChange: (id: string) => void }) {
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-2">
+      <span className="shrink-0 text-xs font-bold text-slate-400">{label}</span>
+      <div className="flex flex-1 gap-1.5 overflow-x-auto">
+        {options.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            aria-pressed={o.id === value}
+            onClick={() => onChange(o.id)}
+            className={`min-h-11 flex-1 rounded-lg border-2 px-3 text-sm font-bold whitespace-nowrap ${o.id === value ? 'border-emerald-300 bg-emerald-950 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400'}`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** 캐릭터 탭: 운동 기록으로 자라는 내 캐릭터 */
@@ -32,7 +58,13 @@ export function CharacterPage() {
   const sets = useAllSets();
   const now = useAnalysisNow(sets);
   const g = useMemo(() => avatarGrowth(sets, now), [sets, now]);
-  const art = useMemo(() => buildAvatar(g.level, g.pumped, g.stage, ACCENT), [g]);
+  const [gender, setGender] = useState<Gender>(() => (readStored(GENDER_KEY) === 'female' ? 'female' : 'male'));
+  const [outfit, setOutfit] = useState(() => findOutfit(readStored(OUTFIT_KEY)));
+  // 의상 이미지를 못 불러오면 기본 단계 이미지로
+  const [failed, setFailed] = useState<string | null>(null);
+  const wanted = characterImage(outfit, gender, g.stage);
+  const image = wanted === failed ? stageImage(gender, g.stage) : wanted;
+  const pumping = g.pumped.length > 0;
   const stage = STAGES[g.stage]!;
   const next = STAGES[g.stage + 1];
   const nextGear = GEAR.filter((x) => x.at === g.stage + 1).map((x) => x.name);
@@ -46,11 +78,7 @@ export function CharacterPage() {
     if (sets.length === 0) return;
     const seen = readSeen();
     if (seen !== null && g.stage > seen) setChanged(g.stage);
-    try {
-      localStorage.setItem(SEEN_KEY, String(g.stage));
-    } catch {
-      /* 저장 못 해도 화면은 정상 */
-    }
+    writeStored(SEEN_KEY, String(g.stage));
   }, [g.stage, sets.length]);
   const unlockedNow = changed !== null ? GEAR.filter((x) => x.at === changed).map((x) => x.name) : [];
 
@@ -67,23 +95,50 @@ export function CharacterPage() {
         </div>
       </header>
 
-      <section className="relative h-[330px] overflow-hidden rounded-2xl border-2 border-[#2e2e38] bg-[#15151c]" aria-label="캐릭터">
+      <Choice
+        label="캐릭터 선택"
+        options={GENDERS}
+        value={gender}
+        onChange={(id) => {
+          setGender(id as Gender);
+          writeStored(GENDER_KEY, id);
+        }}
+      />
+      {OUTFITS.length > 1 && (
+        <Choice
+          label="의상"
+          options={OUTFITS.map((o) => ({ id: o.id, label: o.brand ? `${o.brand} ${o.name}` : o.name }))}
+          value={outfit.id}
+          onChange={(id) => {
+            setOutfit(findOutfit(id));
+            writeStored(OUTFIT_KEY, id);
+          }}
+        />
+      )}
+
+      <section className="relative h-[430px] overflow-hidden rounded-2xl border-2 border-[#2e2e38] bg-[#15151c]" aria-label="캐릭터">
         <div className="absolute inset-x-0 bottom-0 h-[58px] border-t-4 border-[#2a2a36] bg-[#1e1e28]" aria-hidden />
-        <div className="absolute right-[-10px] bottom-[30px] w-[190px] rounded-[50%]" style={{ height: g.stage >= 4 ? 260 : 40, background: g.stage >= 4 ? `${GOLD}33` : `${ACCENT}33` }} aria-hidden />
+        <div className="absolute bottom-[30px] left-1/2 w-[230px] -translate-x-1/2 rounded-[50%]" style={{ height: g.stage >= 4 ? 260 : 40, background: g.stage >= 4 ? `${GOLD}33` : `${ACCENT}33` }} aria-hidden />
         <div className="anim-twinkle absolute top-[60px] right-[40px] h-1.5 w-1.5 bg-emerald-300" aria-hidden />
         <div className="anim-twinkle absolute top-[120px] right-[150px] h-1 w-1 bg-slate-100" style={{ animationDelay: '.7s' }} aria-hidden />
 
         <div className="absolute top-3 left-3 flex flex-col items-start gap-1.5">
-          <div className="overflow-hidden rounded-md bg-[#0e0e14]" style={{ border: `3px solid ${frame}`, boxShadow: '0 0 0 2px #0b0b0d' }}>
-            <Drawing art={art} viewBox={PORTRAIT_VIEWBOX} width={104} height={120} label={`얼굴, 그래픽 ${stage.gfx}`} />
-          </div>
           <span className="font-pixel border bg-slate-950 px-1.5 py-1 text-[8px]" style={{ borderColor: frame, color: frame }}>
             GFX {stage.gfx}
           </span>
         </div>
 
-        <div className="absolute right-7 bottom-10">
-          <Drawing art={art} viewBox={AVATAR_VIEWBOX} width={98} height={288} label={`캐릭터 전신, ${stage.job} ${stage.name}`} className="anim-bob" />
+        {/* 이미지에 배경이 있어 카드로 보여준다. 펌핑 부위가 있으면 카드 둘레에 라임 오라 */}
+        <div className="absolute inset-x-0 bottom-[60px] flex justify-center">
+          <img
+            src={image.startsWith('data:') ? image : import.meta.env.BASE_URL + image}
+            width={143}
+            height={340}
+            alt={`캐릭터 전신, ${stage.job} ${stage.name}${pumping ? `, 펌핑 부위 ${g.pumped.map((p) => PART_LABEL[p]).join('·')}` : ''}`}
+            onError={() => setFailed(wanted)}
+            className="anim-bob h-[340px] w-[143px] rounded-lg object-cover"
+            style={{ border: `3px solid ${pumping ? ACCENT : frame}`, boxShadow: pumping ? `0 0 14px 3px ${ACCENT}cc, 0 0 44px 14px ${ACCENT}66` : '0 0 0 2px #0b0b0d' }}
+          />
         </div>
 
         {changed !== null && (

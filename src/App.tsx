@@ -3,12 +3,13 @@ import { useOpenSession } from './data/hooks';
 import { LogPage } from './pages/LogPage';
 import { ProgramPage } from './pages/ProgramPage';
 import { RecoveryPage } from './pages/RecoveryPage';
-import { CharacterPage } from './pages/CharacterPage';
 import { TodayPage } from './pages/TodayPage';
 import { WeekPage } from './pages/WeekPage';
 
 // 차트 라이브러리(recharts)가 커서 분석 탭은 지연 로드
 const StatsPage = lazy(() => import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })));
+// 캐릭터 이미지(base64 임베드)가 커서 캐릭터 탭은 지연 로드
+const CharacterPage = lazy(() => import('./pages/CharacterPage').then((m) => ({ default: m.CharacterPage })));
 
 export type Tab = 'today' | 'log' | 'char' | 'recovery' | 'stats' | 'program' | 'week';
 
@@ -47,7 +48,11 @@ export default function App() {
       <main className="flex-1 px-4 pt-4 pb-28">
         {tab === 'today' && <TodayPage go={go} />}
         {tab === 'log' && <LogPage go={go} />}
-        {tab === 'char' && <CharacterPage />}
+        {tab === 'char' && (
+          <Suspense fallback={<p className="text-sm text-slate-400">불러오는 중…</p>}>
+            <CharacterPage />
+          </Suspense>
+        )}
         {tab === 'week' && <WeekPage />}
         {tab === 'recovery' && <RecoveryPage />}
         {tab === 'stats' && (
