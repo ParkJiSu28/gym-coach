@@ -3,17 +3,19 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import { RecordExport } from '../components/RecordExport';
 import { AiCoachCard } from '../components/AiCoach';
 import { RecentFeedbackCard } from '../components/SessionFeedback';
-import { Badge, Button, Card, CitationChip, Empty, WhyCard, fmtDate } from '../components/ui';
-import { BackupError, deleteSession, exportAll, importAll } from '../data/db';
+import { Badge, Button, Card, CitationChip, Empty, Stepper, WhyCard, fmtDate } from '../components/ui';
+import { BackupError, addSetToSession, deleteSession, exportAll, importAll } from '../data/db';
 import { useAllSets, useAnalysisNow, useSessions } from '../data/hooks';
 import { getExercise } from '../domain/exercises';
 import { VOLUME_LANDMARKS } from '../domain/research';
-import { MUSCLES, MUSCLE_LABEL } from '../domain/types';
+import { MUSCLES, MUSCLE_LABEL, type SetLog, type WorkoutSession } from '../domain/types';
 import { PLATEAU_TIPS, detectPlateau } from '../engine/analysis';
+import { ManualRecordError } from '../engine/records';
 import { buildReport, type Report } from '../engine/report';
 import { exerciseProgress, weeklySummary } from '../engine/stats';
 import { exerciseHistory, sessionBestE1RM } from '../engine/progression';
 import { VOLUME_STATUS_LABEL, WEEK_MS, muscleFrequency, volumeStatus, weeklyVolume } from '../engine/volume';
+import { RirChoice, SetEditor, UndoBar, summarizeSets, usePendingDelete } from './LogPage';
 
 const STATUS_TONE = {
   below_mev: 'rose',
@@ -24,7 +26,8 @@ const STATUS_TONE = {
 } as const;
 
 export function StatsPage() {
-  const sets = useAllSets();
+  const deletion = usePendingDelete(useAllSets());
+  const sets = deletion.sets;
   const now = useAnalysisNow(sets);
   const sessions = useSessions();
 
@@ -153,46 +156,182 @@ export function StatsPage() {
         </Card>
       )}
 
-      <Card title="운동 이력">
-        {sessions.filter((s) => s.endedAt).length === 0 ? (
-          <Empty>완료된 운동이 없습니다.</Empty>
-        ) : (
-          <ul className="divide-y divide-slate-800">
-            {sessions
-              .filter((s) => s.endedAt)
-              .slice(0, 30)
-              .map((s) => {
-                const ss = sets.filter((x) => x.sessionId === s.id && !x.warmup);
-                const tonnage = ss.reduce((a, x) => a + x.weight * x.reps, 0);
-                const mins = Math.round(((s.endedAt ?? s.startedAt) - s.startedAt) / 60_000);
-                const names = [...new Set(ss.map((x) => getExercise(x.exerciseId)?.name ?? x.exerciseId))];
-                return (
-                  <li key={s.id} className="py-2.5">
-                    <details>
-                      <summary className="flex items-center justify-between text-sm">
-                        <span>
-                          {fmtDate(s.startedAt)} <span className="text-slate-500">· {s.manual ? "직접 입력" : `${mins}분`} · {ss.length}세트</span>
-                        </span>
-                        <span className="text-xs text-slate-400 tabular-nums">{Math.round(tonnage).toLocaleString()}kg</span>
-                      </summary>
-                      <p className="mt-1 text-xs text-slate-400">{names.join(', ')}</p>
-                      <Button
-                        variant="danger"
-                        className="mt-2 px-3 py-1 text-xs"
-                        onClick={() => s.id && window.confirm('이 운동 기록을 삭제할까요?') && deleteSession(s.id)}
-                      >
-                        기록 삭제
-                      </Button>
-                    </details>
+      <HistoryCard sessions={sessions} deletion={deletion} />
+
+      <RecordExport />
+      <BackupCard settle={deletion.flush} />
+      <UndoBar set={deletion.pending} onUndo={deletion.undo} />
+    </div>
+  );
+}
+
+// ─────────────────────────────── 운동 이력 (세트 단위 확인·정정)
+
+const HISTORY_PAGE = 30;
+
+type Deletion = ReturnType<typeof usePendingDelete>;
+
+/** 올해가 아니면 연도까지 */
+function historyDate(ts: number): string {
+  const y = new Date(ts).getFullYear();
+  return y === new Date().getFullYear() ? fmtDate(ts) : `${y}년 ${fmtDate(ts)}`;
+}
+
+function HistoryCard({ sessions, deletion }: { sessions: WorkoutSession[]; deletion: Deletion }) {
+  const [limit, setLimit] = useState(HISTORY_PAGE);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const done = useMemo(() => sessions.filter((s) => s.endedAt), [sessions]);
+  const bySession = useMemo(() => {
+    const m = new Map<number, SetLog[]>();
+    for (const x of deletion.sets) {
+      const list = m.get(x.sessionId);
+      if (list) list.push(x);
+      else m.set(x.sessionId, [x]);
+    }
+    return m;
+  }, [deletion.sets]);
+
+  return (
+    <Card title="운동 이력">
+      {done.length === 0 ? (
+        <Empty>완료된 운동이 없습니다.</Empty>
+      ) : (
+        <ul className="divide-y divide-slate-800">
+          {done.slice(0, limit).map((s) => {
+            const mine = bySession.get(s.id!) ?? [];
+            const sum = summarizeSets(mine);
+            const mins = Math.round(((s.endedAt ?? s.startedAt) - s.startedAt) / 60_000);
+            const on = openId === s.id;
+            return (
+              <li key={s.id} className="py-1">
+                <button type="button" aria-expanded={on} onClick={() => setOpenId(on ? null : s.id!)} className="flex min-h-11 w-full items-center justify-between gap-2 text-left text-sm">
+                  <span>
+                    {historyDate(s.startedAt)} <span className="text-slate-500">· {s.manual ? '직접 입력' : `${mins}분`} · {sum.sets}세트</span>
+                  </span>
+                  <span className="shrink-0 text-xs text-slate-400 tabular-nums">
+                    {sum.tonnage.toLocaleString()}kg {on ? '▴' : '▾'}
+                  </span>
+                </button>
+                {on && <SessionDetail session={s} sets={mine} canAdd deletion={deletion} />}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {done.length > limit && (
+        <Button variant="subtle" className="mt-2 w-full" onClick={() => setLimit((n) => n + HISTORY_PAGE)}>
+          이전 기록 더 보기 ({done.length - limit}건 남음)
+        </Button>
+      )}
+    </Card>
+  );
+}
+
+function SessionDetail({ session, sets, canAdd, deletion }: { session: WorkoutSession; sets: SetLog[]; canAdd: boolean; deletion: Deletion }) {
+  const [editing, setEditing] = useState<number | null>(null);
+  const [adding, setAdding] = useState<string | null>(null);
+
+  async function removeSession(message: string) {
+    if (!session.id || !window.confirm(message)) return;
+    await deletion.flush();
+    await deleteSession(session.id);
+  }
+
+  return (
+    <div className="space-y-3 pb-2">
+      {[...new Set(sets.map((x) => x.exerciseId))].map((exId) => {
+        const list = sets.filter((x) => x.exerciseId === exId);
+        const ex = getExercise(exId);
+        const name = ex?.name ?? exId;
+        const inc = ex?.increment || 1;
+        let workNo = 0;
+        return (
+          <div key={exId} role="group" aria-label={name}>
+            <p className="mb-1 text-sm font-semibold">{name}</p>
+            <ol className="space-y-1">
+              {list.map((d) => {
+                const label = d.warmup ? 'W' : d.drop ? 'D' : String(++workNo);
+                return editing === d.id ? (
+                  <SetEditor key={d.id} set={d} inc={inc} onDone={() => setEditing(null)} />
+                ) : (
+                  <li key={d.id} className="flex items-center gap-1 rounded-lg bg-slate-950/60 px-3 text-sm tabular-nums">
+                    <span className="w-6 text-slate-500">{label}</span>
+                    <span className="flex-1">
+                      {d.weight}kg × {d.reps} <span className="text-slate-400">{d.rirEstimated ? 'RIR 추정' : `RIR ${d.rir}`}</span>
+                    </span>
+                    <button type="button" aria-label={`${label}세트 수정`} className="min-h-11 px-2 text-xs text-slate-300" onClick={() => setEditing(d.id ?? null)}>
+                      수정
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`${label}세트 삭제`}
+                      className="min-h-11 px-2 text-slate-400 hover:text-rose-400"
+                      onClick={() => (sets.length === 1 ? void removeSession('마지막 세트입니다. 이 운동 기록을 통째로 삭제할까요? (되돌릴 수 없음)') : deletion.remove(d))}
+                    >
+                      ✕
+                    </button>
                   </li>
                 );
               })}
-          </ul>
-        )}
-      </Card>
+            </ol>
+            {canAdd &&
+              (adding === exId ? (
+                <AddManualSet sessionId={session.id!} exerciseId={exId} from={list.at(-1)!} inc={inc} settle={deletion.flush} onDone={() => setAdding(null)} />
+              ) : (
+                <Button variant="subtle" className="mt-1 w-full" onClick={() => setAdding(exId)}>
+                  세트 추가
+                </Button>
+              ))}
+          </div>
+        );
+      })}
+      <Button variant="danger" className="px-3 py-1 text-xs" onClick={() => removeSession('이 운동 기록을 삭제할까요?')}>
+        기록 삭제
+      </Button>
+    </div>
+  );
+}
 
-      <RecordExport />
-      <BackupCard />
+/** 과거 세션에 세트 추가 (기록 정정) */
+function AddManualSet({ sessionId, exerciseId, from, inc, settle, onDone }: { sessionId: number; exerciseId: string; from: SetLog; inc: number; settle: () => Promise<void>; onDone: () => void }) {
+  const [weight, setWeight] = useState(from.weight);
+  const [reps, setReps] = useState(from.reps);
+  const [rir, setRir] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function save() {
+    setBusy(true);
+    try {
+      await settle();
+      await addSetToSession({ sessionId, exerciseId, weight, reps, rir: rir ?? 2, rirEstimated: rir === null });
+      onDone();
+    } catch (e) {
+      setErr(e instanceof ManualRecordError ? e.message : '저장에 실패했습니다.');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-1 space-y-2 rounded-lg border border-emerald-800 bg-slate-950/80 p-2">
+      <div className="grid grid-cols-2 gap-2">
+        <Stepper label="추가 무게" suffix="kg" value={weight} onChange={setWeight} step={inc} />
+        <Stepper label="추가 반복" suffix="회" value={reps} onChange={setReps} step={1} />
+      </div>
+      <RirChoice value={rir} onChange={setRir} />
+      {err && (
+        <p role="alert" className="text-sm text-rose-300">
+          {err}
+        </p>
+      )}
+      <div className="flex gap-2">
+        <Button variant="ghost" className="flex-1" onClick={onDone}>
+          취소
+        </Button>
+        <Button className="flex-1" onClick={save} disabled={busy}>
+          추가 저장
+        </Button>
+      </div>
     </div>
   );
 }
@@ -236,11 +375,13 @@ function ReportCard({ report }: { report: Report }) {
   );
 }
 
-function BackupCard() {
+/** settle: 미뤄 둔 세트 삭제를 먼저 확정 (복원한 기록이 뒤늦게 지워지지 않게) */
+function BackupCard({ settle }: { settle: () => Promise<void> }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   async function download() {
+    await settle();
     const data = await exportAll();
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -256,6 +397,7 @@ function BackupCard() {
     if (!window.confirm('현재 기기의 모든 기록이 백업 파일 내용으로 교체됩니다. 계속할까요?')) return;
     try {
       const raw: unknown = JSON.parse(await file.text());
+      await settle();
       await importAll(raw);
       setMsg({ ok: true, text: '백업을 불러왔습니다.' });
     } catch (err) {

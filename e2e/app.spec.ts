@@ -64,6 +64,7 @@ test.describe('J3 — 기존 핵심 흐름', () => {
     await expect(card(page, '바벨 벤치프레스').getByText('2/5세트')).toBeVisible();
     await expect(page.getByRole('timer')).toBeVisible();
     await page.getByRole('button', { name: '운동 종료' }).click();
+    await page.getByRole('button', { name: '종료하고 저장' }).click();
 
     await nav(page, '기록');
     await page.getByRole('button', { name: '상체 A', exact: true }).click();
@@ -192,12 +193,12 @@ test.describe('J2 — 버튼 하나로 기록 기반 루틴 추천', () => {
     await expect(schedule.getByText('수 · 전신 B')).toBeVisible();
     await expect(schedule.getByText('금 · 전신 C')).toBeVisible();
 
-    // 요일 변경 → 프로그램 재구성
+    // 요일 변경 시 기존 운동일을 순서대로 반복
     const edit = page.getByRole('group', { name: '운동 가능 요일' });
     await edit.getByRole('button', { name: '목', exact: true }).click();
     await page.getByRole('button', { name: '요일 변경 적용' }).click();
     await expect(card(page, '주간 일정').getByText(/목 · /)).toBeVisible();
-    await expect(card(page, '주간 일정').getByText(/상체|하체/).first()).toBeVisible();
+    await expect(card(page, '주간 일정').getByText("금 · 전신 A")).toBeVisible();
   });
 });
 
@@ -447,6 +448,7 @@ test.describe('J9 Claude 에게 루틴 받기 → 오늘 탭에서 골라 운동
     await page.getByRole('button', { name: '상체A 시작' }).click();
     await logSet(page, '바벨 벤치프레스', 62.5, 8);
     await page.getByRole('button', { name: '운동 종료' }).click();
+    await page.getByRole('button', { name: '종료하고 저장' }).click();
 
     await nav(page, '오늘');
     const done = card(page, '오늘 운동 완료 ✓');
