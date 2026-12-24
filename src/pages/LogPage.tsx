@@ -9,14 +9,15 @@ import { addSessionExercise, cancelSession, changeSessionDay, createCustomExerci
 import { useActiveProgram, useAllSets, useCheckins, useNotes, useNow, useOpenSession, useSessions } from '../data/hooks';
 import { effectiveSuperset, pairSuperset, supersetPartner, unpairSuperset, workingCount } from '../engine/workoutExtras';
 import { allExercises, getExercise } from '../domain/exercises';
-import { MUSCLES, MUSCLE_LABEL, type Muscle, type ProgramExercise, type SetLog } from '../domain/types';
+import { MUSCLES, MUSCLE_LABEL, type Muscle, type ProgramExercise, type SetLog, type WorkoutSession } from '../domain/types';
 import { buildContext, planExercise, type ExercisePlan } from '../engine/planner';
 import { ACTION_LABEL, exerciseHistory, recommendedRest } from '../engine/progression';
 import { DEFAULT_UNKNOWN_RIR, ManualRecordError } from '../engine/records';
 import { scheduledDayFor } from '../engine/schedule';
+import { setSummary } from '../engine/sessionReview';
 import { defaultRepRange, nextProgramDay } from '../engine/splits';
 import { alternativesFor, replaceInProgram } from '../engine/swap';
-import { applyOrder, clampRest, moveIndex, setDayRest } from '../engine/sessionEdit';
+import { applyOrder, clampRest, moveIndex, } from '../engine/sessionEdit';
 import { DragList } from '../components/DragList';
 import { keepScreenOn, unlockAudio } from '../lib/alert';
 
@@ -34,11 +35,133 @@ interface Slot {
   pe?: ProgramExercise;
 }
 
+// ─────────────────────────────── 입력·정정 도우미 (분석 탭의 운동 이력과 함께 씀)
+
+const isWork = (s: SetLog) => !s.warmup && !s.drop;
+
+/** 다음 작업 세트의 입력 기본값. 워밍업·드랍 무게는 이어받지 않는다 */
+export function nextWorkInput(input: {
+  done: SetLog[];
+  suggestion: { weight: number | null; repsTarget: number };
+  lastTime?: SetLog[];
+  bodyweight: boolean;
+}): { weight: number; reps: number } {
+  const prev = input.done.filter(isWork).at(-1);
+  return {
+    weight: prev?.weight ?? input.suggestion.weight ?? input.lastTime?.filter(isWork).at(-1)?.weight ?? (input.bodyweight ? 0 : 20),
+    reps: prev?.reps ?? input.suggestion.repsTarget,
+  };
+}
+
+/** 운동 요약 숫자: 세트 수·총량은 오늘 탭과 같이 워밍업 제외 */
+export function summarizeSets(sets: SetLog[]): { sets: number; warmups: number; tonnage: number; exercises: { id: string; summary: string }[] } {
+  const counted = sets.filter((s) => !s.warmup);
+  return {
+    sets: counted.length,
+    warmups: sets.length - counted.length,
+    tonnage: Math.round(counted.reduce((a, s) => a + s.weight * s.reps, 0)),
+    exercises: [...new Set(counted.map((s) => s.exerciseId))].map((id) => ({ id, summary: setSummary(counted.filter((s) => s.exerciseId === id)) })),
+  };
+}
+
+/** addManualEntry 가 이 날짜의 세트를 붙일 세션 (그날의 첫 직접 입력 세션) */
+export function manualEntryTarget(sessions: WorkoutSession[], date: number): number | undefined {
+  const day = (ts: number) => new Date(ts).setHours(0, 0, 0, 0);
+  return sessions.filter((s) => s.manual && day(s.startedAt) === day(date)).sort((a, b) => a.startedAt - b.startedAt || (a.id ?? 0) - (b.id ?? 0))[0]?.id;
+}
+
+export const UNDO_MS = 6000;
+
+/** 되돌릴 수 있는 삭제: 잠시 미뤘다가 실제로 지운다. 한 번에 하나만 대기하고, 다음 삭제가 오면 앞의 것은 확정 */
+export function createPendingDelete(commit: (s: SetLog) => Promise<void>, onChange: (s: SetLog | null) => void, ms = UNDO_MS) {
+  let cur: { set: SetLog; timer: ReturnType<typeof setTimeout> } | null = null;
+  let last: Promise<void> = Promise.resolve();
+  const take = (): SetLog | null => {
+    if (!cur) return null;
+    const { set, timer } = cur;
+    clearTimeout(timer);
+    cur = null;
+    onChange(null);
+    return set;
+  };
+  /** 대기 중인 삭제를 지금 확정하고, 끝날 때까지 기다린다 */
+  const flush = (): Promise<void> => {
+    const s = take();
+    if (s) last = commit(s);
+    return last;
+  };
+  return {
+    flush,
+    undo: take,
+    remove(set: SetLog) {
+      void flush();
+      cur = { set, timer: setTimeout(() => void flush(), ms) };
+      onChange(set);
+    },
+  };
+}
+
+/** 세트 삭제 + 되돌리기. sets 는 삭제한 세트를 뺀 목록. 화면을 벗어나면 삭제가 확정된다 */
+export function usePendingDelete(all: SetLog[]) {
+  const [pending, setPending] = useState<SetLog | null>(null);
+  const [hidden, setHidden] = useState<number[]>([]);
+  const show = (id: number | undefined) => setHidden((h) => h.filter((x) => x !== id));
+  const [queue] = useState(() =>
+    createPendingDelete(async (s) => {
+      try {
+        await db.sets.delete(s.id!);
+      } catch (e) {
+        console.error('세트 삭제 실패', e);
+        show(s.id);
+      }
+    }, setPending),
+  );
+  useEffect(() => () => void queue.flush(), [queue]);
+  // 실제로 지워진 id 는 숨김 목록에서 뺀다 (백업 복원으로 같은 id 가 돌아오면 다시 보이도록)
+  useEffect(() => {
+    setHidden((h) => {
+      const next = h.filter((id) => id === pending?.id || all.some((s) => s.id === id));
+      return next.length === h.length ? h : next;
+    });
+  }, [all, pending]);
+  const sets = useMemo(() => (hidden.length ? all.filter((s) => !hidden.includes(s.id!)) : all), [all, hidden]);
+  return {
+    sets,
+    pending,
+    flush: queue.flush,
+    undo: () => {
+      const s = queue.undo();
+      if (s) show(s.id);
+    },
+    remove: (s: SetLog) => {
+      if (s.id === undefined) return;
+      const id = s.id;
+      setHidden((h) => [...h, id]);
+      queue.remove(s);
+    },
+  };
+}
+
+export function UndoBar({ set, onUndo }: { set: SetLog | null; onUndo: () => void }) {
+  if (!set) return null;
+  return (
+    <div role="status" className="fixed inset-x-0 bottom-20 z-30 mx-auto flex w-[calc(100%-2rem)] max-w-lg items-center justify-between gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm shadow-lg">
+      <span className="tabular-nums">
+        {getExercise(set.exerciseId)?.name ?? set.exerciseId} {set.weight}kg × {set.reps} 삭제됨
+      </span>
+      <button type="button" onClick={onUndo} className="min-h-11 shrink-0 px-2 font-bold text-emerald-300">
+        되돌리기
+      </button>
+    </div>
+  );
+}
+
 export function LogPage({ go }: { go: (t: Tab) => void }) {
   const open = useOpenSession();
   const program = useActiveProgram();
   const sessions = useSessions();
-  const allSets = useAllSets();
+  const deletion = usePendingDelete(useAllSets());
+  const allSets = deletion.sets;
   const checkins = useCheckins();
   const now = useNow(1000);
   const [picker, setPicker] = useState(false);
@@ -47,6 +170,7 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [pairing, setPairing] = useState<string | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const notesList = useNotes();
   const notes = useMemo(() => new Map(notesList.map((n) => [n.exerciseId, n.text])), [notesList]);
 
@@ -170,43 +294,18 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
     if (!open?.id) return;
     const next = clampRest(restOf(plan) + delta);
     await setSessionRest(open.id, slot.id, next);
-    // 루틴 종목이면 루틴에도 저장 → 다음에도 이 휴식
-    if (program?.id && day && slot.plannedId) await db.programs.update(program.id, { days: setDayRest(program, day.id, slot.plannedId, next).days });
   }
 
   async function changeSets(slot: Slot, plan: ExercisePlan, delta: number) {
     if (!open?.id) return;
     const next = Math.min(10, Math.max(1, plan.suggestion.sets + delta));
     await setSessionSets(open.id, slot.id, next);
-    // 루틴 종목이면 루틴의 세트 수도 바꿔 다음에도 이대로
-    if (program?.id && day && slot.plannedId) {
-      const days = program.days.map((d) => (d.id === day.id ? { ...d, exercises: d.exercises.map((pe) => (pe.exerciseId === slot.plannedId ? { ...pe, sets: next } : pe)) } : d));
-      await db.programs.update(program.id, { days });
-    }
   }
 
   /** 슈퍼세트 저장: 세션 + (루틴 종목끼리면) 루틴에도 */
   async function saveSuperset(map: Record<string, string>) {
     if (!open?.id) return;
     await setSessionSuperset(open.id, map);
-    if (program?.id && day) {
-      const eff = effectiveSuperset({}, map);
-      const days = program.days.map((d) => {
-        if (d.id !== day.id) return d;
-        return {
-          ...d,
-          exercises: d.exercises.map((pe) => {
-            const id = open?.swaps?.[pe.exerciseId] ?? pe.exerciseId;
-            if (!(id in map)) return pe;
-            const next = { ...pe };
-            if (eff[id]) next.superset = eff[id];
-            else delete next.superset;
-            return next;
-          }),
-        };
-      });
-      await db.programs.update(program.id, { days });
-    }
   }
 
   async function pairWith(a: string, b: string) {
@@ -231,32 +330,29 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
     if (!open?.id) return;
     setOrdering(false);
     await setSessionOrder(open.id, ids);
-    // 루틴의 날 순서도 같이 바꿔 다음에도 이 순서로
-    if (program?.id && day) {
-      const pos = (pe: ProgramExercise) => {
-        const i = ids.indexOf(open?.swaps?.[pe.exerciseId] ?? pe.exerciseId);
-        return i < 0 ? ids.length : i;
-      };
-      const days = program.days.map((d) => (d.id === day.id ? { ...d, exercises: [...d.exercises].sort((a, b) => pos(a) - pos(b)) } : d));
-      await db.programs.update(program.id, { days });
-    }
   }
 
   async function finish() {
     if (!open?.id) return;
+    await deletion.flush();
     await finishSession(open.id);
+    setFinishing(false);
     go('today');
   }
 
   async function discard() {
     if (!open?.id) return;
     if (!window.confirm('이 세션과 기록된 세트를 모두 삭제할까요?')) return;
+    await deletion.flush();
     await deleteSession(open.id);
+    setFinishing(false);
   }
 
   async function cancelStart() {
     if (!open?.id) return;
+    await deletion.flush();
     await cancelSession(open.id);
+    setFinishing(false);
     setSwitching(false);
   }
 
@@ -294,6 +390,7 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
 기록한 ${n}세트도 함께 지워집니다.` : ''}`)) return;
     const fromRoutine = !!(program?.id && day && slot.plannedId) && window.confirm(`루틴 "${day!.name}"에서도 빼서 다음부터 안 보이게 할까요?
 (취소 = 이번 운동에서만 삭제)`);
+    await deletion.flush();
     await removeSessionExercise(open.id, slot.id);
     if (fromRoutine && program?.id && day && slot.plannedId) {
       const days = program.days.map((d) => (d.id === day.id ? { ...d, exercises: d.exercises.filter((pe) => pe.exerciseId !== slot.plannedId) } : d));
@@ -400,6 +497,8 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
             swappedFrom={slot.plannedId && slot.plannedId !== slot.id ? getExercise(slot.plannedId)?.name : undefined}
             onSwap={() => setSwapping(swapping?.id === slot.id ? null : slot)}
             onRemove={() => removeExercise(slot, plan.exercise.name)}
+            onDeleteSet={deletion.remove}
+            beforeLog={deletion.flush}
             restSec={restOf(plan)}
             onRest={(d) => changeRest(slot, plan, d)}
             onSets={(d) => changeSets(slot, plan, d)}
@@ -445,17 +544,64 @@ export function LogPage({ go }: { go: (t: Tab) => void }) {
         </Button>
       )}
 
-      <Button className="w-full py-3 text-base" onClick={finish}>
-        운동 종료
-      </Button>
+      {finishing ? (
+        <FinishCard
+          sets={sessionSets}
+          elapsedSec={Math.floor((now - open.startedAt) / 1000)}
+          unfinished={plans.filter((p) => !isDone(p.plan)).map((p) => `${p.plan.exercise.name} ${doneOf(p.slot.id)}/${p.plan.suggestion.sets}`)}
+          onFinish={finish}
+          onClose={() => setFinishing(false)}
+        />
+      ) : (
+        <Button className="w-full py-3 text-base" onClick={() => setFinishing(true)}>
+          운동 종료
+        </Button>
+      )}
+      <UndoBar set={deletion.pending} onUndo={deletion.undo} />
     </div>
+  );
+}
+
+// ─────────────────────────────── 종료 전 요약
+
+function FinishCard({ sets, elapsedSec, unfinished, onFinish, onClose }: { sets: SetLog[]; elapsedSec: number; unfinished: string[]; onFinish: () => Promise<void>; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const sum = summarizeSets(sets);
+  return (
+    <Card title="이번 운동 요약" className="border-emerald-700">
+      {sets.length === 0 ? (
+        <p className="text-sm text-amber-200">기록한 세트가 없습니다. 지금 끝내면 이 운동은 저장되지 않습니다.</p>
+      ) : (
+        <>
+          <p className="text-sm font-semibold tabular-nums">
+            {fmtDuration(elapsedSec)} · {sum.sets}세트 · 총 {sum.tonnage.toLocaleString()}kg{sum.warmups ? ` · 워밍업 ${sum.warmups}` : ''}
+          </p>
+          <ul className="mt-2 space-y-1 text-sm">
+            {sum.exercises.map((e) => (
+              <li key={e.id}>
+                {getExercise(e.id)?.name ?? e.id} <span className="text-xs text-slate-400 tabular-nums">{e.summary}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {unfinished.length > 0 && <p className="mt-2 text-sm text-amber-300">목표 세트가 남은 종목: {unfinished.join(', ')}</p>}
+      <div className="mt-3 flex gap-2">
+        <Button variant="ghost" className="flex-1" onClick={onClose}>
+          계속 운동
+        </Button>
+        <Button className="flex-1" disabled={busy} onClick={() => (setBusy(true), void onFinish().finally(() => setBusy(false)))}>
+          {sets.length ? '종료하고 저장' : '저장 없이 끝내기'}
+        </Button>
+      </div>
+    </Card>
   );
 }
 
 // ─────────────────────────────── RIR 선택
 
 /** null = 모름 (기본값으로 채우고 "추정"으로 표시) */
-function RirChoice({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
+export function RirChoice({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
   const opts: { v: number | null; label: string }[] = [
     { v: 0, label: '0' },
     { v: 1, label: '1' },
@@ -494,6 +640,8 @@ function ExerciseLogCard({
   swappedFrom,
   onSwap,
   onRemove,
+  onDeleteSet,
+  beforeLog,
   restSec,
   onRest,
   onSets,
@@ -508,6 +656,9 @@ function ExerciseLogCard({
   swappedFrom?: string;
   onSwap: () => void;
   onRemove: () => void;
+  onDeleteSet: (s: SetLog) => void;
+  /** 세트 저장 직전: 미뤄 둔 삭제를 확정해 순서·휴식 계산에서 빠지게 */
+  beforeLog: () => Promise<void>;
   restSec: number;
   onRest: (delta: number) => void;
   onSets: (delta: number) => void;
@@ -517,8 +668,7 @@ function ExerciseLogCard({
 }) {
   const s = plan.suggestion;
   const inc = plan.exercise.increment || 1;
-  const initWeight = done.at(-1)?.weight ?? s.weight ?? lastTime?.at(-1)?.weight ?? (plan.exercise.equipment === 'bodyweight' ? 0 : 20);
-  const initReps = done.at(-1)?.reps ?? s.repsTarget;
+  const { weight: initWeight, reps: initReps } = nextWorkInput({ done, suggestion: s, lastTime, bodyweight: plan.exercise.equipment === 'bodyweight' });
   const [weight, setWeightRaw] = useState(initWeight);
   const [reps, setRepsRaw] = useState(initReps);
   const [rir, setRir] = useState<number | null>(null);
@@ -543,11 +693,28 @@ function ExerciseLogCard({
   const setWeight = (v: number) => ((touched.current = true), setWeightRaw(v));
   const setReps = (v: number) => ((touched.current = true), setRepsRaw(v));
 
-  async function add() {
+  // 코드로 값을 채울 때는 입력 칸을 새로 그린다: 포커스가 남은 칸의 입력 중 글자가 새 값을 가리지 않게 (iOS)
+  const [fillKey, setFillKey] = useState(0);
+  const fill = (v: { weight: number; reps: number }, byUser: boolean) => {
+    touched.current = byUser;
+    setWeightRaw(v.weight);
+    setRepsRaw(v.reps);
+    setFillKey((k) => k + 1);
+  };
+
+  const prevWork = working.at(-1);
+  const saving = useRef(false);
+
+  async function add(v: { weight: number; reps: number; warmup: boolean; drop: boolean }) {
+    if (saving.current) return; // 빠른 두 번 탭으로 중복 기록되는 것 방지
+    saving.current = true;
     unlockAudio();
     setBusy(true);
     try {
-      await logSet({ sessionId, exerciseId: plan.exercise.id, weight, reps, rir: rir ?? DEFAULT_UNKNOWN_RIR, rirEstimated: rir === null, warmup, ...(drop && !warmup ? { drop: true } : {}) });
+      await beforeLog();
+      await logSet({ sessionId, exerciseId: plan.exercise.id, weight: v.weight, reps: v.reps, rir: rir ?? DEFAULT_UNKNOWN_RIR, rirEstimated: rir === null, warmup: v.warmup, ...(v.drop && !v.warmup ? { drop: true } : {}) });
+      // 워밍업·드랍 뒤에는 그 무게를 남기지 않고 작업 세트 값으로 되돌린다
+      fill(v.warmup || v.drop ? { weight: initWeight, reps: initReps } : v, false);
       setWarmup(false);
       setDrop(false);
       setMore(false);
@@ -555,6 +722,7 @@ function ExerciseLogCard({
     } catch (e) {
       setAddError(e instanceof Error ? e.message : '세트를 저장하지 못했습니다.');
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -624,7 +792,24 @@ function ExerciseLogCard({
       <p className="text-sm text-slate-300 tabular-nums">
         <Badge tone="sky">{ACTION_LABEL[s.action]}</Badge> 목표 {s.weight === null ? '무게 찾기' : `${s.weight}kg`} × {s.repsTarget}회 · RIR {s.rir} · 범위 {plan.repMin}~{plan.repMax}회
       </p>
-      {lastTime && <p className="mt-1 text-xs text-slate-500 tabular-nums">지난번: {lastTime.map((x) => `${x.weight}×${x.reps}`).join(', ')}</p>}
+      {lastTime && (
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+          <span>지난번{showInputs ? ' (눌러서 값 복사)' : ''}:</span>
+          {lastTime.map((x, i) => (
+            <button
+              key={x.id ?? i}
+              type="button"
+              disabled={!showInputs}
+              aria-label={`지난번 ${i + 1}번째 ${x.weight}kg ${x.reps}회 복사`}
+              onClick={() => (fill(x, true), setWarmup(false), setDrop(!!x.drop))}
+              className="min-h-8 rounded-lg border border-slate-700 px-2 text-slate-300 disabled:border-transparent disabled:px-0 disabled:text-slate-500"
+            >
+              {x.weight}×{x.reps}
+              {x.drop ? 'D' : ''}
+            </button>
+          ))}
+        </div>
+      )}
       <WhyCard reasons={plan.reasons} />
 
       {done.length > 0 && (
@@ -643,7 +828,7 @@ function ExerciseLogCard({
                 <button type="button" aria-label={`${label}세트 수정`} className="px-1.5 text-xs text-slate-400 hover:text-emerald-300" onClick={() => setEditing(d.id ?? null)}>
                   수정
                 </button>
-                <button type="button" aria-label={`${label}세트 삭제`} className="px-1.5 text-slate-500 hover:text-rose-400" onClick={() => d.id && db.sets.delete(d.id)}>
+                <button type="button" aria-label={`${label}세트 삭제`} className="px-1.5 text-slate-500 hover:text-rose-400" onClick={() => onDeleteSet(d)}>
                   ✕
                 </button>
               </li>
@@ -691,7 +876,12 @@ function ExerciseLogCard({
       {showInputs && (
         <>
       {addError && <p className="mt-2 rounded-lg bg-rose-950/60 px-3 py-2 text-sm text-rose-200">{addError}</p>}
-      <div className="mt-3 grid grid-cols-2 gap-2">
+      {prevWork && (
+        <Button variant="ghost" className="mt-3 w-full tabular-nums" disabled={busy} onClick={() => add({ weight: prevWork.weight, reps: prevWork.reps, warmup: false, drop: false })}>
+          이전 세트 그대로 기록 · {prevWork.weight}kg × {prevWork.reps}
+        </Button>
+      )}
+      <div key={fillKey} className="mt-3 grid grid-cols-2 gap-2">
         <Stepper label="무게" suffix="kg" value={weight} onChange={setWeight} step={inc} />
         <Stepper label="반복" suffix="회" value={reps} onChange={setReps} step={1} />
       </div>
@@ -707,7 +897,7 @@ function ExerciseLogCard({
           <input type="checkbox" checked={drop} onChange={(e) => (setDrop(e.target.checked), e.target.checked && setWarmup(false))} className="h-4 w-4 accent-violet-500" />
           드랍
         </label>
-        <Button className="flex-1 py-3" onClick={add} disabled={busy || reps <= 0}>
+        <Button className="flex-1 py-3" onClick={() => add({ weight, reps, warmup, drop })} disabled={busy || reps <= 0}>
           세트 완료 ✓
         </Button>
       </div>
@@ -717,7 +907,7 @@ function ExerciseLogCard({
   );
 }
 
-function SetEditor({ set, inc, onDone }: { set: SetLog; inc: number; onDone: () => void }) {
+export function SetEditor({ set, inc, onDone }: { set: SetLog; inc: number; onDone: () => void }) {
   const [weight, setWeight] = useState(set.weight);
   const [reps, setReps] = useState(set.reps);
   const [rir, setRir] = useState<number | null>(set.rirEstimated ? null : set.rir);

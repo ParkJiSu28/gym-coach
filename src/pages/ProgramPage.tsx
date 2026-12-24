@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Badge, Button, Card, CitationChip, WhyCard, fmtDuration } from '../components/ui';
-import { db, saveActiveProgram } from '../data/db';
+import { db, manualProgram, programError, saveActiveProgram, updateActiveProgram } from '../data/db';
 import { useActiveProgram, useAllSets, useCheckins, useNow, useSessions } from '../data/hooks';
 import { WeekdayPicker } from '../components/WeekdayPicker';
 import { RoutineCoach } from '../components/RoutineCoach';
@@ -22,15 +22,35 @@ export function ProgramPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-bold">루틴</h1>
+      <ManualCreator key={program?.id ?? 'empty'} hasProgram={!!program} />
+      {program && <ProgramEditor key={program.id} program={program} />}
       <RoutineCoach />
-      {program ? (
-        <ProgramEditor program={program} />
-      ) : (
-        <Card title="루틴이 없습니다">
-          <p className="text-sm text-slate-400">위에서 Claude에게 "내 기록을 보고 루틴을 짜 줘"라고 말하면 대화로 루틴을 만들고 바로 등록할 수 있어요.</p>
-        </Card>
-      )}
     </div>
+  );
+}
+
+function ManualCreator({ hasProgram }: { hasProgram: boolean }) {
+  const [draft, setDraft] = useState<Program | null>(() => hasProgram ? null : manualProgram());
+  if (!draft) return <Button className="w-full" onClick={() => setDraft(manualProgram())}>새 루틴 직접 만들기</Button>;
+  const error = programError(draft);
+  async function create() {
+    if (!draft || error) return;
+    const now = Date.now();
+    await saveActiveProgram({ ...draft, name: draft.name.trim(), createdAt: now, mesoStart: now });
+  }
+  return (
+    <Card title="루틴 직접 만들기">
+      <p className="mb-2 text-sm text-slate-400">API 키 없이 만들 수 있어요. 요일을 비우면 순서대로 진행합니다.</p>
+      <WeekdayPicker value={draft.weekdays ?? []} onChange={value => setDraft(prev => prev && ({
+        ...prev, weekdays: typeof value === 'function' ? value(prev.weekdays ?? []) : value,
+      }))} />
+      <DayList program={draft} editable onChange={setDraft} />
+      {error && <p className="mt-2 text-sm text-amber-300">{error}</p>}
+      <div className="mt-3 flex gap-2">
+        {hasProgram && <Button variant="ghost" onClick={() => setDraft(null)}>취소</Button>}
+        <Button className="flex-1" disabled={!!error} onClick={create}>새 루틴 저장 및 시작</Button>
+      </div>
+    </Card>
   );
 }
 
@@ -42,10 +62,18 @@ function DayList({ program, editable = false, onChange }: { program: Program; ed
   };
   return (
     <div className="space-y-3">
+      <label className="block pt-3 text-sm">루틴 이름
+        <input className="mt-1 block w-full rounded-lg bg-slate-800 p-2" value={program.name}
+          onChange={e => update(p => { p.name = e.target.value; })} />
+      </label>
+      <p className="text-xs text-slate-400">선택한 요일에 첫 운동일부터 순서대로 배정하고, 운동일이 부족하면 처음부터 반복합니다.</p>
       {program.days.map((d, di) => (
         <div key={d.id} className="rounded-xl bg-slate-950/50 p-3">
           <p className="mb-2 flex justify-between font-semibold">
             <span>{d.name}</span>
+            {!program.id && program.days.length > 1 && (
+              <button type="button" onClick={() => update(p => { p.days.splice(di, 1); })}>운동일 삭제</button>
+            )}
             <span className="text-sm font-normal text-slate-400">약 {dayDurationMin(d)}분</span>
           </p>
           <DragList
@@ -77,9 +105,20 @@ function DayList({ program, editable = false, onChange }: { program: Program; ed
                     <button type="button" aria-label="세트 증가" className="h-7 w-7 rounded bg-slate-800" onClick={() => update((p) => void (p.days[di]!.exercises[ei]!.sets = Math.min(8, pe.sets + 1)))}>
                       +
                     </button>
-                    <span className="w-14 text-right text-slate-400">
-                      {pe.repMin}~{pe.repMax}회
-                    </span>
+                    {(['repMin', 'repMax'] as const).map(field => (
+                      <label key={field}>{field === 'repMin' ? '최소' : '최대'}
+                        <input type="number" min={1} max={1000} aria-label={field === 'repMin' ? '최소 반복' : '최대 반복'}
+                          className="mx-1 w-14 rounded bg-slate-800 p-1" value={pe[field] || ''}
+                          onChange={e => update(p => { p.days[di]!.exercises[ei]![field] = Number(e.target.value); })} />회
+                      </label>
+                    ))}
+                    {[-1, 1].map(delta => (
+                      <button key={delta} type="button" className="h-8 w-8 rounded bg-slate-800 disabled:opacity-30"
+                        aria-label={delta < 0 ? '위로' : '아래로'} disabled={!d.exercises[ei + delta]}
+                        onClick={() => update(p => { p.days[di]!.exercises = moveIndex(d.exercises, ei, ei + delta); })}>
+                        {delta < 0 ? '↑' : '↓'}
+                      </button>
+                    ))}
                     <button type="button" aria-label="휴식 줄이기" className="h-7 w-7 rounded bg-slate-800" onClick={() => update((p) => void (p.days[di]!.exercises[ei]!.restSec = clampRest(pe.restSec - 15)))}>
                       −
                     </button>
@@ -100,7 +139,7 @@ function DayList({ program, editable = false, onChange }: { program: Program; ed
             )}
           />
           {editable && (
-            <select
+            <select aria-label="종목 추가"
               value=""
               onChange={(e) => {
                 const ex = getExercise(e.target.value);
@@ -120,12 +159,18 @@ function DayList({ program, editable = false, onChange }: { program: Program; ed
           )}
         </div>
       ))}
+      <Button variant="subtle" onClick={() => update(p => {
+        let n = p.days.length + 1;
+        while (p.days.some(day => day.name === `운동 ${n}`)) n++;
+        p.days.push({ id: crypto.randomUUID(), name: `운동 ${n}`, exercises: [] });
+      })}>+ 운동일 추가</Button>
     </div>
   );
 }
 
-function VolumeTable({ program, daysPerWeek }: { program: Program; daysPerWeek: number }) {
-  const vol = programWeeklyVolume(program.days, daysPerWeek);
+function VolumeTable({ program }: { program: Program }) {
+  const scheduled = weekdayPlan(program).map(entry => entry.day);
+  const vol = programWeeklyVolume(scheduled.length ? scheduled : program.days);
   return (
     <details className="mt-3 rounded-xl border border-slate-800 p-3">
       <summary className="text-sm font-semibold">주간 계획 볼륨 (부위별 환산 세트) ▾</summary>
@@ -173,7 +218,11 @@ function ScheduleCard({ program }: { program: Program }) {
   const warnings = weekdays.length >= 2 ? scheduleWarnings(program.splitId, weekdays) : [];
 
   async function apply() {
-    // 요일이 바뀌면 분할·종목·세트를 내 기록 기준으로 다시 짠다
+    if (program.id) await updateActiveProgram(program.id, { weekdays });
+  }
+
+  async function regenerate() {
+    if (!window.confirm('선택한 요일과 기록으로 루틴을 다시 만들까요? 종목과 세트가 바뀌고 미저장 편집은 사라지며 1주차부터 시작합니다.')) return;
     const rec = recommendFromRecords({ sets, sessions, checkins, now: Date.now(), overrides: { weekdays } });
     await saveActiveProgram({ ...rec.program, createdAt: Date.now(), mesoStart: Date.now() });
   }
@@ -189,14 +238,15 @@ function ScheduleCard({ program }: { program: Program }) {
           ))}
         </ul>
       ) : (
-        <p className="mb-3 text-sm text-slate-400">요일이 정해지지 않아 순서대로 진행합니다. 운동 가능한 요일을 고르면 그에 맞게 프로그램을 다시 짭니다.</p>
+        <p className="mb-3 text-sm text-slate-400">요일이 정해지지 않아 순서대로 진행합니다.</p>
       )}
       <WeekdayPicker value={weekdays} onChange={setWeekdays} />
       <WhyCard reasons={warnings} open />
-      <Button className="mt-3 w-full" onClick={apply} disabled={!changed || weekdays.length < 2}>
+      <Button className="mt-3 w-full" onClick={apply} disabled={!changed}>
         요일 변경 적용
       </Button>
-      <p className="mt-1 text-xs text-slate-500">적용하면 요일 수에 맞는 분할로 다시 만들고 메소사이클을 1주차부터 시작합니다.</p>
+      <p className="mt-1 text-xs text-slate-500">요일만 변경하고 종목과 주차는 유지합니다.</p>
+      <Button variant="ghost" disabled={weekdays.length < 2} onClick={regenerate}>기록으로 루틴 다시 만들기 (주 2일 이상)</Button>
     </Card>
   );
 }
@@ -209,10 +259,11 @@ function ProgramEditor({ program }: { program: Program }) {
   const [draft, setDraft] = useState<Program | null>(null);
   const shown = draft ?? program;
 
+  const error = programError(shown);
+
   async function saveDraft() {
     if (!draft || !program.id) return;
-    await db.programs.update(program.id, { days: draft.days });
-    setDraft(null);
+    if (!error && await updateActiveProgram(program.id, draft)) setDraft(null);
   }
 
   async function restartMeso() {
@@ -235,13 +286,14 @@ function ProgramEditor({ program }: { program: Program }) {
       <ScheduleCard program={program} />
       <Card title="구성 편집">
         <DayList program={shown} editable onChange={setDraft} />
-        <VolumeTable program={shown} daysPerWeek={shown.days.length} />
+        <VolumeTable program={{ ...shown, weekdays: program.weekdays }} />
+        {draft && error && <p role="alert">{error}</p>}
         {draft && (
           <div className="mt-3 flex gap-2">
             <Button variant="ghost" className="flex-1" onClick={() => setDraft(null)}>
               되돌리기
             </Button>
-            <Button className="flex-1" onClick={saveDraft}>
+            <Button className="flex-1" disabled={!!error} onClick={saveDraft}>
               변경 저장
             </Button>
           </div>

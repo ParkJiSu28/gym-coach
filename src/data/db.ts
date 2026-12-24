@@ -1,3 +1,4 @@
+import { sortWeekdays } from '../engine/schedule';
 import Dexie, { type Table } from 'dexie';
 import { allExercises, getExercise, registerCustomExercises } from '../domain/exercises';
 import { clampRest } from '../engine/sessionEdit';
@@ -86,6 +87,22 @@ export async function logSet(
     const prev = inSession.at(-1);
     const restSec = prev ? Math.round((completedAt - prev.completedAt) / 1000) : undefined;
     return database.sets.add({ ...input, completedAt, order: inSession.length, restSec });
+  });
+}
+
+/** 끝난 과거 세션에 세트 추가 (기록 정정용). 순서·시각은 세션 안 마지막 세트 뒤. */
+export async function addSetToSession(
+  input: Omit<SetLog, 'id' | 'order' | 'completedAt' | 'restSec'>,
+  database: GymDB = db,
+): Promise<number> {
+  validateSetValues(input);
+  return database.transaction('rw', database.sessions, database.sets, async () => {
+    const session = await database.sessions.get(input.sessionId);
+    if (!session) throw new ManualRecordError('세션을 찾을 수 없습니다.');
+    const inSession = await database.sets.where('sessionId').equals(input.sessionId).sortBy('completedAt');
+    const prev = inSession.at(-1);
+    const completedAt = prev ? prev.completedAt + 1000 : session.startedAt;
+    return database.sets.add({ ...input, completedAt, order: inSession.length });
   });
 }
 
@@ -243,13 +260,15 @@ export async function deleteExerciseSets(sessionId: number, exerciseId: string, 
 }
 
 /** 기록한 세트 수정. RIR 을 입력하면 "추정" 표시를 해제한다 */
-export async function updateSet(id: number, patch: { weight?: number; reps?: number; rir?: number | null }, database: GymDB = db): Promise<void> {
+export async function updateSet(id: number, patch: { weight?: number; reps?: number; rir?: number | null; warmup?: boolean; drop?: boolean }, database: GymDB = db): Promise<void> {
   validateSetValues(patch);
   const cur = await database.sets.get(id);
   if (!cur) throw new ManualRecordError('세트를 찾을 수 없습니다.');
   const next: Partial<SetLog> = {};
   if (patch.weight !== undefined) next.weight = patch.weight;
   if (patch.reps !== undefined) next.reps = patch.reps;
+  if (patch.warmup !== undefined) next.warmup = patch.warmup;
+  if (patch.drop !== undefined) next.drop = patch.drop;
   if (patch.rir === null) {
     next.rir = DEFAULT_UNKNOWN_RIR;
     next.rirEstimated = true;
@@ -393,4 +412,33 @@ export async function importAll(raw: unknown, database: GymDB = db): Promise<voi
     await database.aiNotes.bulkAdd(aiNotes);
   });
   registerCustomExercises(b.customExercises);
+}
+
+/** 수동 루틴은 가져온 루틴과 같이 지정한 세트 수를 유지한다. */
+export function manualProgram(now = Date.now()): Program {
+  return {
+    name: '', active: true, source: 'imported', splitId: 'full_body',
+    createdAt: now, mesoStart: now, mesoWeeks: 4, priorities: [], weekdays: [],
+    days: [{ id: 'day-1', name: '운동 1', exercises: [] }],
+  };
+}
+
+export function programError(p: Program): string | undefined {
+  if (!p.name.trim()) return '루틴 이름을 입력하세요.';
+  if (!p.days.length || p.days.some(d => !d.exercises.length)) return '각 운동일에 종목을 추가하세요.';
+  if (p.days.some(d => d.exercises.some(e =>
+    !Number.isSafeInteger(e.repMin) || !Number.isSafeInteger(e.repMax) || e.repMin < 1 || e.repMax > 1000 || e.repMax < e.repMin
+  ))) return '반복 횟수는 1~1000 사이의 정수로, 최대는 최소 이상으로 입력하세요.';
+}
+
+export async function updateActiveProgram(
+  id: number, changes: Pick<Program, 'name' | 'days'> | { weekdays: number[] }, database: GymDB = db,
+): Promise<boolean> {
+  return database.transaction('rw', database.programs, async () => {
+    if (!(await database.programs.get(id))?.active) return false;
+    const patch = 'days' in changes
+      ? { name: changes.name.trim(), days: changes.days }
+      : { weekdays: sortWeekdays(changes.weekdays) };
+    return (await database.programs.update(id, patch)) === 1;
+  });
 }

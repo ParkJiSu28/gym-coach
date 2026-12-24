@@ -47,6 +47,11 @@ export function TodayPage({ go }: { go: (t: Tab) => void }) {
     go('log');
   }
 
+  async function startFree() {
+    await startSession();
+    go('log');
+  }
+
   async function startDeloadNow() {
     if (!program?.id) return;
     await db.programs.update(program.id, { mesoStart: now - program.mesoWeeks * WEEK_MS });
@@ -98,6 +103,11 @@ export function TodayPage({ go }: { go: (t: Tab) => void }) {
           <Button className="mt-3 w-full" onClick={() => go('program')}>
             루틴 만들기
           </Button>
+          {!open && (
+            <Button variant="ghost" className="mt-2 w-full" onClick={startFree}>
+              루틴 없이 자유 운동 시작
+            </Button>
+          )}
         </Card>
       )}
 
