@@ -50,7 +50,7 @@ export const STAGES: Stage[] = [
   { min: 0.2, name: '헬린이', job: '1차 전직', gfx: '16BIT', cell: 6 },
   { min: 0.45, name: '헬스 중독자', job: '2차 전직', gfx: '32BIT', cell: 4 },
   { min: 0.7, name: '헬창', job: '각성', gfx: 'HD', cell: 2.5 },
-  { min: 0.9, name: '걸어다니는 냉장고', job: '진 각성', gfx: 'REAL', cell: null },
+  { min: 0.9, name: '문틀 파괴자', job: '진 각성', gfx: 'REAL', cell: null },
 ];
 
 export interface Gear {
